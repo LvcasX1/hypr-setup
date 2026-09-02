@@ -1,0 +1,20 @@
+[Unit]
+Description=LibrePods - AirPods tray daemon
+Documentation=https://github.com/kavishdevar/librepods
+PartOf=graphical-session.target
+After=graphical-session.target
+# Bluetooth/BlueZ may not be ready right at login; keep retrying without
+# tripping the burst limit. These are [Unit] keys — in [Service] systemd
+# ignores them, which is where they used to be.
+StartLimitBurst=10
+StartLimitIntervalSec=120
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/librepods --hide
+Restart=on-failure
+RestartSec=5
+Slice=app.slice
+
+[Install]
+WantedBy=graphical-session.target

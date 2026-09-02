@@ -37,6 +37,9 @@ else
         done
     fi
 
+    # A unit 20-link just symlinked in is invisible until this runs.
+    run systemctl --user daemon-reload 2>/dev/null
+
     for u in "${USER_UNITS[@]}"; do
         case "$(systemctl --user is-enabled "$u" 2>/dev/null)" in
             enabled|enabled-runtime|static|indirect) have "$u (user)" ;;

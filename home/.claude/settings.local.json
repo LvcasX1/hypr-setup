@@ -2,7 +2,6 @@
   "permissions": {
     "allow": [
       "Bash(chmod:*)",
-      "Bash(/Users/lvcasx1/.claude/statusline.sh)",
       "Bash(xxd)",
       "Bash(curl:*)",
       "WebFetch(domain:github.com)",

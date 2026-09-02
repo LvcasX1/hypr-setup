@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Enables the units the desktop needs. Nothing here is started, only enabled:
+# sddm in particular would take over the VT you are installing from.
+head1 "services"
+
+SYSTEM_UNITS=(
+    NetworkManager.service       # iwd below is its wifi backend
+    iwd.service
+    bluetooth.service
+    power-profiles-daemon.service
+    fstrim.timer
+    sddm.service                 # display manager — starts on next boot
+)
+
+USER_UNITS=(
+    hypridle.service             # idle -> lock; config in desktop/hypr
+)
+
+# librepods only exists once its AUR package is in; skip quietly otherwise.
+pacman -Qq librepods >/dev/null 2>&1 && USER_UNITS+=(librepods.service)
+
+if ! have_cmd systemctl; then
+    warn "no systemd — skipping"
+else
+    pending=()
+    for u in "${SYSTEM_UNITS[@]}"; do
+        case "$(systemctl is-enabled "$u" 2>/dev/null)" in
+            enabled|enabled-runtime|static|indirect) have "$u" ;;
+            *) pending+=("$u") ;;
+        esac
+    done
+
+    if [ ${#pending[@]} -gt 0 ]; then
+        need_sudo "systemctl enable"
+        for u in "${pending[@]}"; do
+            if run sudo systemctl enable "$u" >/dev/null 2>&1; then ok "$u"; else err "$u"; fi
+        done
+    fi
+
+    for u in "${USER_UNITS[@]}"; do
+        case "$(systemctl --user is-enabled "$u" 2>/dev/null)" in
+            enabled|enabled-runtime|static|indirect) have "$u (user)" ;;
+            *)
+                if run systemctl --user enable "$u" >/dev/null 2>&1; then ok "$u (user)"
+                else warn "$u (user) — not available yet"; fi
+                ;;
+        esac
+    done
+fi

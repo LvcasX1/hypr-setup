@@ -84,10 +84,11 @@ they share the helpers in `lib/common.sh` and a single sudo timestamp.
 | **15-checkouts** | Clones oh-my-zsh, Powerlevel10k, zsh-syntax-highlighting and deja, then builds the deja binary |
 | **16-librepods** | Clones and builds the librepods fork the bar's AirPods module reads |
 | **20-link** | Deploys every entry in `manifest.conf` into `$HOME` and `$XDG_CONFIG_HOME` |
+| **25-shell** | Makes zsh the login shell with `chsh`, after the shell config is linked |
 | **30-services** | Enables NetworkManager, iwd, bluetooth, power-profiles-daemon, fstrim, SDDM and the user units |
 | **40-sddm** | Installs the greeter theme under `/usr/share` and puts SDDM on Wayland |
 | **50-themes** | Sets GTK to dark and checks Neovim's external tools |
-| **60-hardware** | MacBookPro14,x suspend and power fixes — gated on the model, and confirmed before applying |
+| **60-hardware** | Installs the libinput override the touchpad's disable-while-typing needs, then the MacBookPro14,x suspend and power fixes — gated on the model, and confirmed before applying |
 
 `15-checkouts` runs before anything is linked for a reason: `.zshrc` does
 `source $ZSH/oh-my-zsh.sh` and names `deja` and `zsh-syntax-highlighting` in
@@ -131,13 +132,14 @@ install.sh            entry point
 manifest.conf         what gets deployed where
 lib/common.sh         logging, link/render, sudo handling
 packages/             pacman.txt, aur.txt
-steps/                the eight steps above
+steps/                the nine steps above
 
 home/                 dotfiles for $HOME — zsh, git, agents, ~/.local/bin
 config/               $XDG_CONFIG_HOME — nvim, tmux, yazi, ghostty, git, systemd
 desktop/              hypr, quickshell, alacritty, dunst
 backgrounds/          wallpapers, linked to ~/.config/hypr/backgrounds
 sddm/                 greeter theme, copied to /usr/share
+etc/                  files that belong outside $HOME, copied to /etc
 
 scripts/              standalone tools
 docs/design.md        the look, and why

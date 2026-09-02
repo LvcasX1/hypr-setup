@@ -1,0 +1,3629 @@
+//@ pragma UseQApplication
+//
+// Solitude island bar — a standalone Quickshell bar.
+//   quickshell -p bar.qml
+//
+// Three rounded slabs (left / center / right) floating in a transparent
+// strip, each stroked with the same gradient Hyprland paints around the
+// focused window. Workspaces and clock are implemented; the remaining
+// modules are specified in README.md and drop into the same three lists.
+
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Effects
+import Quickshell
+import Quickshell.Bluetooth
+import Quickshell.Hyprland
+import Quickshell.Io
+import Quickshell.Networking
+import Quickshell.Services.Pipewire
+import Quickshell.Services.SystemTray
+import Quickshell.Services.UPower
+import Quickshell.Widgets
+
+ShellRoot {
+  id: shell
+
+  // ------------------------------------------------------------ palette
+  readonly property color background:  "#101315"
+  readonly property color foreground:  "#cacccc"
+  readonly property color accent:      "#798186"
+  readonly property color urgent:      "#de6145"
+  readonly property color selection:   "#343d41"   // slider troughs, hovered rows
+  readonly property color muted:       "#4b4e55"   // secondary label text
+  readonly property string fontFamily: "JetBrainsMono Nerd Font"
+  readonly property int   fontSize:    12
+  // Right-side glyphs. Material Design marks carry padding inside the em box,
+  // so at 12px they read ~20% smaller than 12px digits do. Text stays at
+  // fontSize; only the indicator glyphs take this. One number to tune.
+  readonly property int   iconSize:    15
+  // Gap on each side of every right-side glyph, so 2x this between neighbours.
+  readonly property int   iconGap:     6
+
+  // Font roles named after Omarchy's Style.font.*, so panel typography is the
+  // same hierarchy it uses: caption for the dim uppercase status lines, body
+  // for row names, title for panel headings, display for the hero glyph.
+  readonly property int fontCaption:   fontSize - 3
+  readonly property int fontBodySmall: fontSize - 2
+  readonly property int fontBody:      fontSize
+  readonly property int fontHeading:   fontSize + 3
+  readonly property int fontTitle:     fontSize + 4
+  readonly property int fontDisplay:   34
+
+  // ------------------------------------------------------------ geometry
+  readonly property int  barSize:          26   // strip height
+  readonly property int  islandRadius:     10
+  readonly property real islandBorderWidth: 1.5 // real, not int — 1.5 must not truncate
+  readonly property real islandAlpha:      0.96 // matches unfocused window opacity
+  readonly property int  islandInset:      3    // slab float inside the strip
+  readonly property int  islandPadding:    6    // slab edge -> first widget
+  readonly property int  islandEdgeMargin: 8    // outer slab -> screen edge
+
+  // The active-border gradient from hyprland.conf. Qt hex is #AARRGGBB, so
+  // Hyprland's rgba(798186ee) becomes #ee798186.
+  readonly property color borderStart: "#ee798186"
+  readonly property color borderEnd:   "#eecacccc"
+
+  // ------------------------------------------------- right-side data sources
+  //
+  // Two kinds. UPower, BlueZ and PipeWire come from Quickshell's own DBus
+  // services — but only if something *binds* to them: the first property read
+  // starts the async fetch, so a one-shot read at startup always sees zeros.
+  // The bindings inside each module are what force that init.
+  //
+  // The rest is one shell probe, because Quickshell.Networking speaks
+  // NetworkManager and nothing else ("Network will not work. Could not find an
+  // available backend"). This machine runs iwd + systemd-networkd, so the link
+  // is read from /proc/net/wireless and /sys/class/net instead. Backlight and
+  // Tailscale ride along in the same poll rather than paying for two more.
+  property string netKind:      "off"      // wifi | ethernet | off
+  property int    netStrength:  0          // 0-100, wifi only
+  property int    backlight:    -1         // 0-100, -1 = no backlight device
+  property string tailscaleState: "absent" // up | down | absent (absent hides)
+  property bool   haveBrightnessctl: false // slider is inert without it
+  property bool   haveHyprlock: false      // System > Lock hides without it
+  property bool   btPresent: false         // /sys/class/bluetooth has an hciN
+  property int    kbdBacklight: -1         // 0-100, -1 = no keyboard backlight
+  property bool   lidAwake: false          // a handle-lid-switch inhibitor is held
+  // NetworkManager, when it is there. This is the backend Omarchy's network
+  // panel is written against and the only one Quickshell.Networking speaks
+  // (NetworkBackendType is None | NetworkManager, nothing else), so with NM
+  // running the module reads live objects instead of parsing iwctl. Without it
+  // the /proc + iwctl probe above still drives everything.
+  readonly property bool nmReady: Networking.backend === NetworkBackendType.NetworkManager
+
+  readonly property var nmWifi: {
+    if (!nmReady) return null
+    for (const d of Networking.devices.values) if (d.type === DeviceType.Wifi) return d
+    return null
+  }
+  readonly property var nmWired: {
+    if (!nmReady) return null
+    for (const d of Networking.devices.values)
+      if (d.type === DeviceType.Wired && d.connected) return d
+    return null
+  }
+  readonly property var nmActive: {
+    const d = nmWifi
+    if (!d || !d.networks) return null
+    for (const n of d.networks.values) if (n.connected) return n
+    return null
+  }
+
+  // What the glyph actually renders, from whichever source is live.
+  readonly property string linkKind: nmReady
+    ? (nmActive ? "wifi" : (nmWired ? "ethernet" : "off"))
+    : netKind
+  readonly property int linkStrength: {
+    if (!nmReady) return netStrength
+    if (!nmActive) return 0
+    const raw = nmActive.signalStrength
+    // NM reports 0-100; normalise in case a backend hands back a 0-1 fraction,
+    // which would otherwise pin the ladder to one bar forever.
+    return Math.round(raw <= 1 ? raw * 100 : raw)
+  }
+  readonly property string linkAddress: nmReady
+    ? ((nmWifi && nmWifi.address) || (nmWired && nmWired.address) || "")
+    : ""
+
+  property string monName:   ""            // focused output, e.g. eDP-1
+  property int    monWidth:  0             // physical pixels
+  property int    monHeight: 0
+  property real   monScale:  0
+
+  // ---------------------------------------------------------------- launcher
+  // Omarchy v4 folded its launcher into the shell process for the same reason
+  // the bar is not Waybar: a separate app means a second theme that drifts.
+  // This one is built from the components already here, so the palette, the
+  // stroke and the font come from the same tokens the islands use.
+  property bool launcherOpen: false
+
+  // Clicking the bar icon of an open panel has two possible outcomes: the
+  // compositor consumes the click to dismiss the grab (nothing more to do), or
+  // the click also reaches the icon and would reopen what just closed. This
+  // records the dismissal so a reopen arriving in the same breath is ignored.
+  property double lastPanelClose: 0
+
+  function togglePanel(name) {
+    if (openPanel === name) { openPanel = ""; return }
+    if (new Date().getTime() - lastPanelClose < 250) return
+    panelFloating = false                 // bar click: hang it under its icon
+    openPanel = name
+  }
+
+  function notePanelClosed() {
+    lastPanelClose = new Date().getTime()
+    openPanel = ""
+  }
+
+  // A panel has two homes. Clicking its bar icon drops it under that icon,
+  // where the eye and the pointer already are. Reaching the same panel from the
+  // arch menu has no such icon to point at — the pointer is over on the left,
+  // and hanging the panel off a module on the right would throw it to the
+  // opposite corner — so that route centres it instead.
+  //
+  // The menu itself stays under its own icon either way. It is the thing being
+  // opened that moves to the middle, not the thing opening it.
+  //
+  // It is one popup either way. Only the anchor moves, so the right-hand
+  // modules keep exactly the behaviour they had.
+  property bool panelFloating: false
+
+  // The screen in logical pixels, which is the coordinate space the bar's root
+  // item uses. hyprctl reports physical pixels, hence the divide.
+  readonly property real screenW: monScale > 0 ? monWidth  / monScale : monWidth
+  readonly property real screenH: monScale > 0 ? monHeight / monScale : monHeight
+
+  // monWidth and friends start at 0 and stay there until the first probe lands.
+  // Centring against a zero-sized screen puts the popup at a negative offset,
+  // which is off-screen, so until the numbers arrive every popup keeps the
+  // anchored placement. A panel opened in that first moment hangs under its
+  // icon instead of centring — visibly wrong-ish, rather than invisible.
+  readonly property bool canCenter: screenW > 0 && screenH > 0
+  readonly property bool floatPanels: panelFloating && canCenter
+
+  // Centre a popup that is anchored to a bar module, written as an offset from
+  // that module: mapToItem(null, …) is the module's position inside the bar
+  // window's root item, and the bar spans the full width at the top, so that
+  // item's coordinates are the screen's.
+  //
+  // The 1x1 rect is a point to hang a corner on — with edges Top|Left and
+  // gravity Bottom|Right the popup's own top-left lands on it.
+  function centerRect(item, w, h) {
+    const p = item.mapToItem(null, 0, 0)
+    return Qt.rect((screenW - w) / 2 - p.x, (screenH - h) / 2 - p.y, 1, 1)
+  }
+
+  // Lets a keybind open a specific panel, e.g.
+  //   bind = SUPER, N, exec, quickshell ipc call panel toggle network
+  IpcHandler {
+    target: "panel"
+    function toggle(name: string): void {
+      shell.panelFloating = false         // a keybind points at no icon either,
+      shell.openPanel = shell.openPanel === name ? "" : name
+    }                                     // but it is the bar's panel it means
+    function open(name: string): void {
+      shell.panelFloating = false
+      shell.openPanel = name
+    }
+    function close(): void { shell.openPanel = "" }
+  }
+
+  IpcHandler {
+    target: "launcher"
+    function toggle(): void { shell.launcherOpen = !shell.launcherOpen }
+    function open(): void  { shell.launcherOpen = true }
+    function close(): void { shell.launcherOpen = false }
+  }
+
+  // Same idea for the arch menu, and it can land on a page directly:
+  //   bind = SUPER, Escape, exec, quickshell ipc call menu page system
+  IpcHandler {
+    target: "menu"
+    function toggle(): void {
+      shell.archPage = "root"
+      shell.openPanel = shell.openPanel === "arch" ? "" : "arch"
+    }
+    function page(name: string): void {
+      shell.archPage = shell.archPages[name] ? name : "root"
+      shell.openPanel = "arch"
+    }
+    // Any row's action, without opening the menu at all:
+    //   bind = SUPER SHIFT, Q, exec, quickshell ipc call menu run logout
+    function run(act: string): void { shell.archRun(act) }
+    function close(): void { shell.openPanel = "" }
+  }
+
+  // Every launchable thing: each visible .desktop entry, plus its own actions
+  // ("New Private Window", "New Document") as first-class rows, which is the
+  // part a plain app list loses.
+  readonly property var launcherItems: {
+    const out = []
+    for (const app of DesktopEntries.applications.values) {
+      if (app.noDisplay) continue
+      out.push({
+        entry: app, action: null,
+        name: app.name || app.id,
+        sub: app.genericName || app.comment || "",
+        hay: [app.name, app.genericName, app.comment, app.id,
+              (app.keywords || []).join(" "), (app.categories || []).join(" ")]
+             .filter(Boolean).join(" ")
+      })
+      // The action is the row's subject and the app is its context, so the
+      // two-line row carries them the way every other row here does. Joining
+      // them into one "App · Action" string put the useful half second and
+      // elided it first.
+      for (const act of (app.actions || []))
+        out.push({
+          entry: app, action: act,
+          name: act.name || "", sub: app.name || app.id,
+          hay: [app.name, act.name].filter(Boolean).join(" ")
+        })
+    }
+    return out
+  }
+
+  // Ranked, not just filtered: a prefix hit beats a word-start hit beats a
+  // loose subsequence, so typing "fire" puts Firefox above "Firewall config".
+  function launcherScore(hay, needle) {
+    if (!needle) return 1
+    const h = hay.toLowerCase(), n = needle.toLowerCase()
+    const i = h.indexOf(n)
+    if (i === 0) return 100
+    if (i > 0) return (h[i - 1] === " " || h[i - 1] === "-") ? 80 : 50
+    let at = 0                       // fall back to a subsequence match
+    for (const ch of n) {
+      at = h.indexOf(ch, at) + 1
+      if (at === 0) return 0
+    }
+    return 20
+  }
+
+  // ------------------------------------------------------------- arch menu
+  // Omarchy's omarchy-menu, adapted. Its shape is a flat top level whose rows
+  // either run something or descend one level, each row a glyph and a label
+  // with a way back at the top — the same walk, drawn with these tokens
+  // instead of walker's dmenu, and trimmed to what this machine can do.
+  //
+  // Rows are data, not markup:
+  //   g       leading glyph
+  //   label   row text
+  //   sub     dim trailing hint
+  //   page    descend into archPages[page]
+  //   act     dispatch through archRun()
+  //   danger  paint urgent on hover
+  //   when    false hides the row
+  // A new row is one line here, plus one case in archRun if it acts.
+  //
+  // Every glyph was resolved by name out of the font's post table — md-apps,
+  // md-cog, md-power, md-lock, md-sleep, md-logout, md-restart, md-chevron_*
+  // — not picked by eye, which is how the launcher once got a letter E in a box.
+  readonly property var archPages: ({
+    root: {
+      title: "Solitude", parent: "",
+      items: [
+        { g: "󰀻", label: "Apps",   sub: "search", act:  "apps"   },
+        { g: "󰒓", label: "Setup",                 page: "setup"  },
+        { g: "󰐦", label: "System",                page: "system" }
+      ]
+    },
+
+    // Nothing new behind these: each row opens the panel that its own bar glyph
+    // already opens, so the right-hand modules are reachable without aiming at
+    // a 15px target. Rows drop out on the same conditions the modules use.
+    setup: {
+      title: "Setup", parent: "root",
+      items: [
+        { g: "󰖩", label: "Network",    act: "panel:network"    },
+        { g: "󰂯", label: "Bluetooth",  act: "panel:bluetooth",
+          when: btPresent },
+        { g: "󰕾", label: "Audio",      act: "panel:audio"      },
+        { g: "󰃟", label: "Brightness", act: "panel:brightness",
+          when: backlight >= 0 },
+        { g: "󰁹", label: "Battery",    act: "panel:power"      },
+        { g: "󰌢", label: "Lid",        page: "lid",
+          sub: lidAwake ? "stay awake" : "suspend" }
+      ]
+    },
+
+    // Closing the lid is logind's call, not Hyprland's: nothing in hypr binds
+    // the switch, so HandleLidSwitch decides. Rather than rewrite logind.conf
+    // per click — root, and a daemon restart — "Stay awake" holds a
+    // handle-lid-switch inhibitor, which any user may take and which logind
+    // honours over the configured action.
+    //
+    // Session-scoped on purpose. The persistent default lives in
+    // /etc/systemd/logind.conf.d/10-lid.conf, so a reboot always returns to
+    // suspending, rather than leaving a lid that was inerted once still inert
+    // the next time the machine goes in a bag.
+    lid: {
+      title: "Lid", parent: "setup",
+      items: [
+        { g: "󰒲", label: "Suspend",    act: "lid:suspend",
+          sub: lidAwake ? "" : "active" },
+        { g: "󰒳", label: "Stay awake", act: "lid:awake",
+          sub: lidAwake ? "active" : "" }
+      ]
+    },
+
+    // Hibernate is absent deliberately. logind answers CanHibernate=na on this
+    // machine, the only swap is 3.8G of zram, and the kernel cmdline carries no
+    // resume= — all three would have to change before the row could work, so a
+    // row that reported "not available" would be the only honest version.
+    //
+    // Lock is hyprlock, which is not installed yet; the probe hides the row
+    // rather than offering a no-op. `pacman -S hyprlock` makes it appear.
+    system: {
+      title: "System", parent: "root",
+      items: [
+        { g: "󰌾", label: "Lock",      act: "lock", when: haveHyprlock },
+        { g: "󰒲", label: "Suspend",   act: "suspend" },
+        { g: "󰍃", label: "Log out",   act: "logout", sub: "uwsm",
+          danger: true },
+        { g: "󰜉", label: "Restart",   act: "reboot",   danger: true },
+        { g: "󰐥", label: "Shut down", act: "poweroff", danger: true }
+      ]
+    }
+  })
+
+  // Which page the menu is showing. Reset on close, so it never reopens
+  // halfway down a descent.
+  property string archPage: "root"
+
+  function archDescend(page) { archPage = page }
+
+  function archBack() {
+    const p = archPages[archPage]
+    archPage = (p && p.parent) ? p.parent : "root"
+  }
+
+  // setsid -f, not a bare child: logout and reboot both tear down this very
+  // process, and a child still in the shell's process group can be killed
+  // before systemd has taken the request.
+  function archExec(cmd) {
+    archProc.command = ["setsid", "-f", "sh", "-c", cmd]
+    archProc.running = true
+  }
+
+  function archRun(act) {
+    openPanel = ""                        // closes this menu and its grab
+    archPage  = "root"
+
+    // Opening another surface has to wait a beat. This click is still releasing
+    // the menu's focus grab, and anything opened inside that release is torn
+    // down with it.
+    if (act.startsWith("panel:")) {
+      archDefer.what = act.substring(6); archDefer.restart(); return
+    }
+    if (act === "apps") {
+      archDefer.what = "launcher"; archDefer.restart(); return
+    }
+
+    // The inhibitor is the whole mechanism: hold one and logind ignores the
+    // switch, drop it and the configured action is back, no root either way.
+    // The PID goes to a file because the obvious `pkill -f` pattern would also
+    // match the very `sh -c` that archExec wrapped the command in, and kill the
+    // shell mid-command.
+    if (act === "lid:awake" || act === "lid:suspend") {
+      const dir = 'd=$XDG_RUNTIME_DIR; [ -n "$d" ] || d=/tmp; '
+      archExec(act === "lid:awake"
+        ? dir + 'systemd-inhibit --what=handle-lid-switch --who=solitude-lid '
+              + '--why=stay-awake --mode=block sleep infinity & '
+              + 'echo $! > "$d/solitude-lid.pid"'
+        : dir + 'kill $(cat "$d/solitude-lid.pid" 2>/dev/null) 2>/dev/null; '
+              + 'rm -f "$d/solitude-lid.pid"')
+      return
+    }
+
+    switch (act) {
+      case "lock":     archExec("hyprlock");            break
+      case "suspend":  archExec("systemctl suspend");   break
+      case "logout":   archExec("uwsm stop");           break
+      case "reboot":   archExec("systemctl reboot");    break
+      case "poweroff": archExec("systemctl poweroff");  break
+    }
+  }
+
+  Process { id: archProc }
+
+  Timer {
+    id: archDefer
+    property string what: ""
+    interval: 120
+    onTriggered: {
+      if (archDefer.what === "launcher") shell.launcherOpen = true
+      else if (archDefer.what !== "") {
+        shell.panelFloating = true        // reached from the menu, so centre it
+        shell.openPanel = archDefer.what
+      }
+      archDefer.what = ""
+    }
+  }
+
+  // --------------------------------------------------------------------- OSD
+  // The macOS HUD: a glyph and a level, centre-bottom, gone after a beat.
+  //
+  // Two ways in, because the two kinds of change are observable in different
+  // ways. Volume is a live PipeWire property, so the shell just watches it and
+  // catches every source at once — the function keys, the bar's scroll wheel,
+  // the panel slider, pavucontrol, anything. Backlight is a root-owned sysfs
+  // file that only changes because something ran brightnessctl, and sysfs does
+  // not reliably deliver inotify events for attribute writes, so polling it
+  // fast enough to feel instant would mean polling it constantly. The keybind
+  // tells us instead, over Quickshell's IPC.
+  property string osdKind: ""          // brightness | kbd | volume | mic
+  property real   osdValue: 0          // 0..1
+  property bool   osdMuted: false
+
+  // Volume ladder: more waves as the level climbs, mute glyph at zero. Omarchy
+  // has no glyph ladder to copy here — its audio module picks a glyph by output
+  // *device* (speaker / headphones / HDMI), and its 15/30/50/70/85 thresholds
+  // drive text labels ("Whisper", "Party mode"), not icons. So the breakpoints
+  // are thirds, which is what puts one wave, two waves and three waves each on
+  // an equal share of the range. The device glyph still has a home: it titles
+  // the audio panel.
+  function volumeGlyph(vol, muted) {
+    if (muted || vol <= 0.001) return "󰝟"
+    if (vol < 1 / 3) return "󰕿"
+    if (vol < 2 / 3) return "󰖀"
+    return "󰕾"
+  }
+
+  function showOsd(kind, value, muted) {
+    osdKind  = kind
+    osdValue = Math.max(0, Math.min(1, value))
+    osdMuted = muted === true
+    osdTimer.restart()
+  }
+
+  Timer { id: osdTimer; interval: 1600; onTriggered: shell.osdKind = "" }
+
+  IpcHandler {
+    target: "osd"
+    // Called by ~/.config/hypr/osd.sh, which the function-row binds run.
+    // Named `level`, not `show`: `quickshell ipc call osd show ...` collides
+    // with the CLI's own `ipc show` subcommand and never reaches the handler.
+    function level(kind: string, value: string, muted: string): void {
+      shell.showOsd(kind, parseFloat(value) / 100, muted === "1")
+    }
+  }
+
+  // Volume, watched rather than pushed. The guard exists because binding to a
+  // PipeWire property fires once when it first resolves, which would otherwise
+  // flash the HUD every time the shell starts.
+  property bool osdArmed: false
+  Timer { running: true; interval: 2500; onTriggered: shell.osdArmed = true }
+
+  readonly property var osdSink: Pipewire.defaultAudioSink
+  readonly property var osdAudio: osdSink ? osdSink.audio : null
+
+  Connections {
+    target: shell.osdAudio
+    enabled: shell.osdAudio !== null
+
+    function onVolumeChanged() {
+      if (!shell.osdArmed || !shell.osdAudio) return
+      shell.showOsd("volume", shell.osdAudio.volume, shell.osdAudio.muted)
+    }
+    function onMutedChanged() {
+      if (!shell.osdArmed || !shell.osdAudio) return
+      shell.showOsd("volume", shell.osdAudio.volume, shell.osdAudio.muted)
+    }
+  }
+
+  // Which panel is open, "" for none. A single string instead of a bool per
+  // module is what makes them mutually exclusive for free.
+  //
+  // Quickshell 0.3.1 ships no HyprlandFocusGrab, so there is no click-outside
+  // dismissal to hook: clicking the icon again closes it, and opening another
+  // panel closes this one. That is the one behavioral divergence from Omarchy,
+  // whose shell grabs focus for its popups.
+  property string openPanel: ""
+
+  // No ${...} anywhere in here: this is a JS template literal, so a bash
+  // brace expansion would be eaten by the QML engine before sh ever saw it.
+  readonly property string probeScript: `
+    kind=off; strength=0
+    w=$(awk 'NR>2 {gsub(":","",$1); print $1, int($3); exit}' /proc/net/wireless 2>/dev/null)
+    if [ -n "$w" ]; then
+      iface=$(echo "$w" | cut -d' ' -f1); link=$(echo "$w" | cut -d' ' -f2)
+      [ "$(cat /sys/class/net/$iface/operstate 2>/dev/null)" = up ] && { kind=wifi; strength=$(( link * 100 / 70 )); }
+    fi
+    if [ "$kind" = off ]; then
+      for d in /sys/class/net/*/; do
+        i=$(basename "$d"); [ "$i" = lo ] && continue; [ -d "$d/wireless" ] && continue
+        [ "$(cat "$d/operstate" 2>/dev/null)" = up ] && { kind=ethernet; break; }
+      done
+    fi
+    echo "net|$kind|$strength"
+    b=-1
+    for d in /sys/class/backlight/*/; do
+      cur=$(cat "$d/brightness" 2>/dev/null); max=$(cat "$d/max_brightness" 2>/dev/null)
+      if [ -n "$cur" ] && [ -n "$max" ] && [ "$max" -gt 0 ]; then b=$(( cur * 100 / max )); break; fi
+    done
+    echo "backlight|$b"
+    if command -v tailscale >/dev/null 2>&1; then
+      tailscale status >/dev/null 2>&1 && echo "tailscale|up" || echo "tailscale|down"
+    else echo "tailscale|absent"; fi
+    command -v brightnessctl >/dev/null 2>&1 && echo "bctl|yes" || echo "bctl|no"
+    command -v hyprlock >/dev/null 2>&1 && echo "hyprlock|yes" || echo "hyprlock|no"
+    ls /sys/class/bluetooth 2>/dev/null | grep -q . && echo "bt|yes" || echo "bt|no"
+    lrd=$XDG_RUNTIME_DIR; [ -n "$lrd" ] || lrd=/tmp
+    lpid=$(cat "$lrd/solitude-lid.pid" 2>/dev/null)
+    if [ -n "$lpid" ] && kill -0 "$lpid" 2>/dev/null
+      then echo "lid|awake"
+      else echo "lid|suspend"
+    fi
+    kb=-1
+    for d in /sys/class/leds/*kbd_backlight/; do
+      cur=$(cat "$d/brightness" 2>/dev/null); max=$(cat "$d/max_brightness" 2>/dev/null)
+      if [ -n "$cur" ] && [ -n "$max" ] && [ "$max" -gt 0 ]; then kb=$(( cur * 100 / max )); break; fi
+    done
+    echo "kbd|$kb"
+    hyprctl monitors 2>/dev/null | awk '
+      /^Monitor / { name=$2 }
+      /^[ \t]*[0-9]+x[0-9]+@/ { split($1, a, "@"); split(a[1], b, "x"); w=b[1]; h=b[2] }
+      /^[ \t]*scale:/ { if (name != "") { print "monitor|" name "|" w "|" h "|" $2; exit } }'
+  `
+
+
+  // Columns, not whitespace: iwctl right-pads a fixed-width table and an SSID
+  // may contain spaces. ANSI colour has to come off first.
+  // Wi-Fi list. nmcli when NetworkManager is running, iwctl otherwise.
+  //
+  // This does NOT use Quickshell.Networking for the list, deliberately: its
+  // WifiDevice.networks only exposes networks NetworkManager has a saved
+  // profile for. With one profile saved that is a one-row list you cannot join
+  // anything from, while `nmcli device wifi list` shows every AP in range.
+  //
+  // "|" as the separator again, so the awk programs need no escapes that a JS
+  // template literal would eat.
+  // Wi-Fi list and link stats. nmcli when NetworkManager is running, iwctl
+  // otherwise.
+  //
+  // This does NOT use Quickshell.Networking for the list, deliberately: its
+  // WifiDevice.networks only exposes networks NetworkManager already has a
+  // saved profile for. With one profile saved that is a one-row list you cannot
+  // join anything from, while `nmcli device wifi list` shows every AP in range.
+  //
+  // "|" as the separator, and no ${...} anywhere: this is a JS template literal
+  // and a shell brace expansion would be eaten before sh ever saw it.
+  readonly property string scanScript: `
+    gw=$(ip route show default 2>/dev/null | awk '{print $3; exit}')
+    echo "GW|$gw"
+
+    if command -v nmcli >/dev/null 2>&1; then
+      dev=$(nmcli -t -f DEVICE,TYPE device | awk -F: '$2 == "wifi" { print $1; exit }')
+      echo "IFACE|$dev"
+      echo "IP|$(nmcli -t -f IP4.ADDRESS device show "$dev" 2>/dev/null | head -1 | cut -d: -f2 | cut -d/ -f1)"
+      nmcli -t -f NAME,TYPE connection show 2>/dev/null | awk -F: '$2 ~ /wireless/ { print "SAVED|" $1 }'
+      nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY,FREQ device wifi list 2>/dev/null | awk -F: '
+        $2 != "" { print "NET|" ($1 == "*" ? 1 : 0) "|" $2 "|" $3 "|" $4 "|" $5 }'
+    else
+      dev=$(ls /sys/class/net | while read i; do [ -d /sys/class/net/$i/wireless ] && echo $i && break; done)
+      if [ -z "$dev" ]; then echo "IFACE|"; exit 0; fi
+      echo "IFACE|$dev"
+      echo "IP|$(ip -4 -brief addr show $dev 2>/dev/null | awk '{print $3}' | cut -d/ -f1)"
+      iwctl station $dev get-networks 2>/dev/null | sed -r 's/\x1B\[[0-9;]*[mK]//g' | awk '
+        NR<=4 { next }
+        {
+          conn = (substr($0,1,6) ~ />/) ? 1 : 0
+          name = substr($0,7,34);  gsub(/^ +| +$/,"",name)
+          sec  = substr($0,41,20); gsub(/^ +| +$/,"",sec)
+          sig  = substr($0,61);    gsub(/[^*]/,"",sig)
+          if (name != "") print "NET|" conn "|" name "|" (length(sig) * 25) "|" sec "|0"
+        }'
+    fi
+
+    # Throughput the honest way: two counter reads a second apart. Cheap enough
+    # at the 8s cadence the panel polls while open, and exact.
+    if [ -n "$dev" ]; then
+      rx1=$(cat /sys/class/net/$dev/statistics/rx_bytes 2>/dev/null || echo 0)
+      tx1=$(cat /sys/class/net/$dev/statistics/tx_bytes 2>/dev/null || echo 0)
+      sleep 1
+      rx2=$(cat /sys/class/net/$dev/statistics/rx_bytes 2>/dev/null || echo 0)
+      tx2=$(cat /sys/class/net/$dev/statistics/tx_bytes 2>/dev/null || echo 0)
+      echo "RATE|$((rx2 - rx1))|$((tx2 - tx1))"
+      echo "TOTAL|$rx2|$tx2"
+    fi
+
+    if [ -n "$gw" ]; then
+      out=$(ping -c 2 -W 1 "$gw" 2>/dev/null)
+      avg=$(echo "$out" | awk -F/ '/rtt|round-trip/ { printf "%.1f", $5 }')
+      loss=$(echo "$out" | awk -F, '/packet loss/ { gsub(/[^0-9]/, "", $3); print $3 }')
+      [ -z "$avg" ] && avg=-
+      [ -z "$loss" ] && loss=0
+      echo "PING|$avg|$loss"
+    fi
+  `
+
+  Process {
+    id: probe
+    command: ["sh", "-c", shell.probeScript]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        for (const line of text.split("\n")) {
+          const f = line.trim().split("|")
+          switch (f[0]) {
+            case "net":
+              shell.netKind = f[1]; shell.netStrength = parseInt(f[2]); break
+            case "backlight":
+              shell.backlight = parseInt(f[1]); break
+            case "tailscale":
+              shell.tailscaleState = f[1]; break
+            case "bctl":
+              shell.haveBrightnessctl = f[1] === "yes"; break
+            case "hyprlock":
+              shell.haveHyprlock = f[1] === "yes"; break
+            case "bt":
+              shell.btPresent = f[1] === "yes"; break
+            case "lid":
+              shell.lidAwake = f[1] === "awake"; break
+            case "kbd":
+              shell.kbdBacklight = parseInt(f[1]); break
+            case "monitor":
+              shell.monName   = f[1]
+              shell.monWidth  = parseInt(f[2])
+              shell.monHeight = parseInt(f[3])
+              shell.monScale  = parseFloat(f[4])
+              break
+          }
+        }
+      }
+    }
+  }
+
+  Timer {
+    running: true; repeat: true; interval: 5000; triggeredOnStart: true
+    onTriggered: if (!probe.running) probe.running = true
+  }
+
+  // PipeWire hands out node metadata only while something holds the node open.
+  // Without this the sink's volume and muted properties never populate.
+  PwObjectTracker { objects: [Pipewire.defaultAudioSink] }
+
+  Variants {
+    model: Quickshell.screens
+
+    PanelWindow {
+      required property var modelData
+      screen: modelData
+
+      color: "transparent"
+      implicitHeight: shell.barSize
+      anchors { top: true; left: true; right: true }
+
+      Island {
+        anchors.verticalCenter: parent.verticalCenter
+        x: left.x - shell.islandPadding
+        contentSpan: left.width
+      }
+
+      RowLayout {
+        id: left
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.left: parent.left
+        anchors.leftMargin: shell.islandEdgeMargin + shell.islandPadding
+        spacing: 0
+
+        ArchMenu {}
+        Workspaces {}
+      }
+
+      Island {
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.horizontalCenter: parent.horizontalCenter
+        contentSpan: center.width
+      }
+
+      RowLayout {
+        id: center
+        anchors.centerIn: parent
+        spacing: 0
+
+        Clock {}
+      }
+
+      Island {
+        anchors.verticalCenter: parent.verticalCenter
+        x: right.x - shell.islandPadding
+        contentSpan: right.width
+      }
+
+      RowLayout {
+        id: right
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.right: parent.right
+        anchors.rightMargin: shell.islandEdgeMargin + shell.islandPadding
+        spacing: 0
+
+        // README order, left to right. AirPods and Agents are not here — see
+        // the note above BluetoothStatus and README.md "Not included".
+        Tray {}
+        Tailscale {}
+        BluetoothStatus {}
+        Network {}
+        AudioOut {}
+        Brightness {}
+        Power {}
+      }
+    }
+  }
+
+  Variants {
+    model: Quickshell.screens
+
+    PanelWindow {
+      id: launcherWin
+      required property var modelData
+      screen: modelData
+
+      visible: shell.launcherOpen
+      color: "transparent"
+      exclusionMode: ExclusionMode.Ignore
+      aboveWindows: true
+      focusable: true                       // it has to own the keyboard
+      anchors { top: true; bottom: true; left: true; right: true }
+
+      property string query: ""
+      readonly property var results: {
+        const q = query.trim()
+        const scored = []
+        for (const it of shell.launcherItems) {
+          const sc = shell.launcherScore(it.hay, q)
+          if (sc > 0) scored.push({ item: it, score: sc })
+        }
+        scored.sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name))
+        return scored.slice(0, 40).map(x => x.item)
+      }
+
+      function run(item) {
+        if (!item) return
+        if (item.action) item.action.execute()
+        else item.entry.execute()
+        shell.launcherOpen = false
+      }
+
+      // Reset on every open, so it never reappears holding a stale query.
+      onVisibleChanged: {
+        if (visible) {
+          query = ""
+          list.currentIndex = 0
+          input.forceActiveFocus()
+        }
+      }
+
+      // Dim, and a click anywhere outside the box closes. With no focus-grab
+      // in Quickshell 0.3.1 this and Escape are the way out.
+      Rectangle {
+        anchors.fill: parent
+        color: Qt.rgba(0, 0, 0, 0.35)
+        MouseArea { anchors.fill: parent; onClicked: shell.launcherOpen = false }
+      }
+
+      Rectangle {
+        id: box
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: Math.round(parent.height * 0.16)
+        width: Math.min(560, parent.width - 80)
+        // Whole rows only: a partial row at the bottom reads as a rendering
+        // fault rather than a scroll hint. So the row strip is sized as an exact
+        // multiple of rowHeight and the box is derived from it — not the other
+        // way round, which is how a 16px shortfall put half a row on screen.
+        // 34 matches the menu's row rhythm (fontSize + 14) plus the second line.
+        readonly property int rowHeight: 34
+        readonly property int maxRows: Math.floor(320 / rowHeight)
+        readonly property int listPad: 8
+        // A query that matches nothing says so. Collapsing to a bare input
+        // looks like the launcher broke.
+        readonly property bool empty:
+          launcherWin.results.length === 0 && launcherWin.query.trim() !== ""
+        readonly property int listArea: empty
+          ? 26
+          : Math.min(launcherWin.results.length, maxRows) * rowHeight
+        height: 14 + header.height + listPad + listArea + listPad
+        radius: shell.islandRadius
+        gradient: Gradient {
+          orientation: Gradient.Horizontal
+          GradientStop { position: 0.0; color: shell.borderStart }
+          GradientStop { position: 1.0; color: shell.borderEnd }
+        }
+
+        Rectangle {
+          anchors.fill: parent
+          anchors.margins: shell.islandBorderWidth
+          radius: parent.radius - shell.islandBorderWidth
+          color: Qt.rgba(shell.background.r, shell.background.g,
+                         shell.background.b, shell.islandAlpha)
+
+          RowLayout {
+            id: header
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.margins: 14
+            height: 30
+            spacing: 8
+
+            Text {
+              // md-magnify. The chevron this replaced read as a shell prompt,
+              // which collided with the menu's chevron meaning "descend".
+              text: "󰍉"
+              font.family: shell.fontFamily
+              font.pixelSize: shell.iconSize
+              color: shell.accent
+              verticalAlignment: Text.AlignVCenter
+              renderType: Text.NativeRendering
+            }
+
+            TextInput {
+              id: input
+              Layout.fillWidth: true
+              text: launcherWin.query
+              onTextChanged: {
+                launcherWin.query = text
+                list.currentIndex = 0
+              }
+              leftPadding: 3
+              font.family: shell.fontFamily
+              font.pixelSize: shell.fontSize + 2
+              color: shell.foreground
+              selectionColor: shell.selection
+              selectedTextColor: shell.foreground
+              clip: true
+              focus: true
+              cursorDelegate: Rectangle {
+                width: 2
+                color: shell.foreground
+                // A steady block reads as frozen; this is the terminal's blink.
+                SequentialAnimation on opacity {
+                  loops: Animation.Infinite
+                  NumberAnimation { to: 0; duration: 500 }
+                  NumberAnimation { to: 1; duration: 500 }
+                }
+              }
+
+              Keys.onEscapePressed: shell.launcherOpen = false
+              Keys.onDownPressed: list.currentIndex =
+                Math.min(list.currentIndex + 1, launcherWin.results.length - 1)
+              Keys.onUpPressed: list.currentIndex = Math.max(list.currentIndex - 1, 0)
+              Keys.onReturnPressed: launcherWin.run(launcherWin.results[list.currentIndex])
+              Keys.onEnterPressed: launcherWin.run(launcherWin.results[list.currentIndex])
+
+              Text {
+                anchors.fill: parent
+                anchors.leftMargin: 3
+                visible: input.text.length === 0
+                text: "Search applications"
+                font: input.font
+                color: shell.muted
+                verticalAlignment: Text.AlignVCenter
+                renderType: Text.NativeRendering
+              }
+            }
+
+            // Only while there is a query. A standing count of every
+            // .desktop file on the machine is noise, not information.
+            Text {
+              visible: launcherWin.query.trim() !== ""
+              text: launcherWin.results.length
+              font.family: shell.fontFamily
+              font.pixelSize: shell.fontCaption
+              color: shell.muted
+              renderType: Text.NativeRendering
+            }
+          }
+
+          Rectangle {
+            anchors.top: header.bottom
+            anchors.topMargin: 6
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: 14
+            anchors.rightMargin: 14
+            height: 1
+            color: shell.selection
+            visible: launcherWin.results.length > 0 || box.empty
+          }
+
+          // PanelEmpty's voice, without the Layout attachments it carries for
+          // use inside a ColumnLayout.
+          Text {
+            anchors.top: header.bottom
+            anchors.topMargin: 14
+            anchors.left: parent.left
+            anchors.leftMargin: 22
+            visible: box.empty
+            text: "No matches"
+            font.family: shell.fontFamily
+            font.pixelSize: shell.fontBodySmall
+            color: Qt.darker(shell.foreground, 1.5)
+            renderType: Text.NativeRendering
+          }
+
+          ListView {
+            id: list
+            anchors.top: header.bottom
+            anchors.topMargin: box.listPad
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: 8
+            anchors.rightMargin: 8
+            // Explicit, not anchored to the box bottom: the box takes its height
+            // from this, so anchoring both ends would be circular.
+            height: box.listArea
+            clip: true
+            model: launcherWin.results
+            currentIndex: 0
+            highlightMoveDuration: 90
+            keyNavigationWraps: false
+
+            delegate: Rectangle {
+              id: lrow
+              required property var modelData
+              required property int index
+
+              readonly property bool current: index === list.currentIndex
+
+              width: list.width
+              height: box.rowHeight
+              radius: 5
+              color: current ? shell.selection : "transparent"
+
+              RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 6
+                anchors.rightMargin: 6
+                spacing: 10
+
+                // Fixed-width slot, always. Half these entries have no icon
+                // in the current theme (Avahi, Dolphin), and letting the slot
+                // collapse would step their text left out of the column.
+                Item {
+                  Layout.preferredWidth: 22
+                  Layout.preferredHeight: 22
+                  Layout.alignment: Qt.AlignVCenter
+
+                  // App icons are the one thing in this shell whose palette it
+                  // does not own, and a wall of vendor colour is most of what
+                  // made this list read as a generic dmenu beside the
+                  // monochrome menus. They go through a desaturating layer, and
+                  // only the active row gets its colour back — the same "hue
+                  // only where it is earned" rule that keeps the bar grey until
+                  // the battery is low.
+                  IconImage {
+                    id: rowIcon
+                    anchors.fill: parent
+                    source: lrow.modelData.entry.icon
+                      ? Quickshell.iconPath(lrow.modelData.entry.icon, true) : ""
+                    visible: status === Image.Ready
+                    // layer.enabled, not MultiEffect wrapping the item: the
+                    // layer works on any item, where MultiEffect's source has
+                    // to be a texture provider and IconImage is not one.
+                    layer.enabled: true
+                    layer.effect: MultiEffect {
+                      saturation: lrow.current ?  0.0 : -1.0
+                      brightness: lrow.current ?  0.0 : -0.10
+                      Behavior on saturation { NumberAnimation { duration: 130 } }
+                      Behavior on brightness { NumberAnimation { duration: 130 } }
+                    }
+                  }
+
+                  Text {
+                    anchors.centerIn: parent
+                    visible: !rowIcon.visible
+                    // U+F08C6 mdi-application. Not U+F0B0C, which is
+                    // alpha-e-box and draws a literal letter E in a box.
+                    text: "󰣆"
+                    font.family: shell.fontFamily
+                    font.pixelSize: shell.iconSize
+                    // ArchRow's glyph column exactly: accent at rest, full
+                    // foreground on the row that is about to run.
+                    color: lrow.current ? shell.foreground : shell.accent
+                    renderType: Text.NativeRendering
+                  }
+                }
+
+                ColumnLayout {
+                  Layout.fillWidth: true
+                  spacing: 0
+                  Text {
+                    Layout.fillWidth: true
+                    text: lrow.modelData.name
+                    elide: Text.ElideRight
+                    font.family: shell.fontFamily
+                    font.pixelSize: shell.fontBody
+                    color: shell.foreground
+                    renderType: Text.NativeRendering
+                  }
+                  Text {
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: lrow.modelData.sub
+                    elide: Text.ElideRight
+                    font.family: shell.fontFamily
+                    font.pixelSize: shell.fontCaption
+                    color: shell.muted
+                    renderType: Text.NativeRendering
+                  }
+                }
+
+                // What Return will do, on the row it will do it to. The menu
+                // marks a descent with a chevron; this marks a launch.
+                Text {
+                  visible: lrow.current
+                  text: "󰌑"
+                  font.family: shell.fontFamily
+                  font.pixelSize: shell.iconSize
+                  color: shell.accent
+                  verticalAlignment: Text.AlignVCenter
+                  renderType: Text.NativeRendering
+                }
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: launcherWin.run(lrow.modelData)
+                onEntered: list.currentIndex = lrow.index
+                hoverEnabled: true
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // The HUD itself. Separate Variants from the bar: different anchor, and it
+  // must not reserve space or swallow clicks.
+  Variants {
+    model: Quickshell.screens
+
+    PanelWindow {
+      required property var modelData
+      screen: modelData
+
+      visible: shell.osdKind !== ""
+      color: "transparent"
+      exclusionMode: ExclusionMode.Ignore   // never reserve screen space
+      aboveWindows: true
+      focusable: false
+      mask: Region {}                       // click-through: no input at all
+      anchors { bottom: true; left: true; right: true }
+      implicitHeight: 210
+
+      Rectangle {
+        id: hud
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 40
+        width: 132
+        height: 132
+        radius: 20
+        gradient: Gradient {
+          orientation: Gradient.Horizontal
+          GradientStop { position: 0.0; color: shell.borderStart }
+          GradientStop { position: 1.0; color: shell.borderEnd }
+        }
+
+        opacity: shell.osdKind !== "" ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 120 } }
+
+        Rectangle {
+          anchors.fill: parent
+          anchors.margins: shell.islandBorderWidth
+          radius: parent.radius - shell.islandBorderWidth
+          color: Qt.rgba(shell.background.r, shell.background.g,
+                         shell.background.b, shell.islandAlpha)
+
+          ColumnLayout {
+            anchors.centerIn: parent
+            width: parent.width - 36
+            spacing: 14
+
+            Text {
+              Layout.alignment: Qt.AlignHCenter
+              text: {
+                switch (shell.osdKind) {
+                  case "brightness": return "󰃠"
+                  case "kbd":        return "󰌌"
+                  case "mic":        return shell.osdMuted ? "󰍭" : "󰍬"
+                  default:           return shell.volumeGlyph(shell.osdValue, shell.osdMuted)
+                }
+              }
+              font.family: shell.fontFamily
+              font.pixelSize: 42
+              color: shell.osdMuted ? shell.muted : shell.foreground
+              renderType: Text.NativeRendering
+            }
+
+            // Same trough and fill as the panel sliders, so the HUD reads as
+            // part of the same set rather than a separate widget.
+            Rectangle {
+              Layout.fillWidth: true
+              implicitHeight: 4
+              radius: 2
+              color: shell.selection
+
+              Rectangle {
+                width: parent.width * (shell.osdMuted ? 0 : shell.osdValue)
+                height: parent.height
+                radius: 2
+                color: shell.foreground
+                Behavior on width { NumberAnimation { duration: 90 } }
+              }
+            }
+
+            Text {
+              Layout.alignment: Qt.AlignHCenter
+              text: shell.osdMuted ? "muted" : Math.round(shell.osdValue * 100) + "%"
+              font.family: shell.fontFamily
+              font.pixelSize: shell.fontSize - 1
+              color: shell.muted
+              renderType: Text.NativeRendering
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // A rounded slab behind one section. The cross axis is always the full
+  // island thickness so all three read as the same height whatever they
+  // hold; an empty section reports a zero span and the slab disappears.
+  //
+  // Qt has no gradient border, so this is two stacked rounded rectangles:
+  // the outer one is the stroke, the inner one insets by the stroke width.
+  component Island: Rectangle {
+    property real contentSpan: 0
+
+    z: -1
+    visible: contentSpan > 0
+    radius: shell.islandRadius
+    width: Math.ceil(contentSpan) + shell.islandPadding * 2
+    height: shell.barSize - shell.islandInset * 2
+
+    gradient: Gradient {
+      orientation: Gradient.Horizontal
+      GradientStop { position: 0.0; color: shell.borderStart }
+      GradientStop { position: 1.0; color: shell.borderEnd }
+    }
+
+    Rectangle {
+      anchors.fill: parent
+      anchors.margins: shell.islandBorderWidth
+      radius: parent.radius - shell.islandBorderWidth
+      color: Qt.rgba(shell.background.r, shell.background.g,
+                     shell.background.b, shell.islandAlpha)
+    }
+  }
+
+  // One menu row: glyph, label, then either a dim hint or the chevron that says
+  // this row descends. PanelRow is the same idea for the Wi-Fi list, but it has
+  // no glyph column and no danger state, and widening it would complicate three
+  // panels to serve one.
+  component ArchRow: Rectangle {
+    id: arow
+    property string glyph: ""
+    property string label: ""
+    property string hint: ""
+    property bool descends: false
+    property bool danger: false
+    signal picked()
+
+    Layout.fillWidth: true
+    implicitHeight: shell.fontSize + 14
+    radius: 5
+    color: arowHover.hovered ? shell.selection : "transparent"
+
+    HoverHandler { id: arowHover }
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: 6
+      anchors.rightMargin: 6
+      spacing: 10
+
+      Text {
+        Layout.preferredWidth: shell.iconSize + 4
+        text: arow.glyph
+        font.family: shell.fontFamily
+        font.pixelSize: shell.iconSize
+        // Hue only where it is earned: the three rows that end a session go
+        // urgent under the pointer, and nothing else in the menu has colour.
+        color: arow.danger && arowHover.hovered ? shell.urgent
+             : arowHover.hovered ? shell.foreground : shell.accent
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        renderType: Text.NativeRendering
+      }
+
+      Text {
+        Layout.fillWidth: true
+        text: arow.label
+        elide: Text.ElideRight
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontBody
+        color: arow.danger && arowHover.hovered ? shell.urgent : shell.foreground
+        renderType: Text.NativeRendering
+      }
+
+      Text {
+        visible: arow.hint.length > 0 && !arow.descends
+        text: arow.hint
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontCaption
+        color: shell.muted
+        renderType: Text.NativeRendering
+      }
+
+      Text {
+        visible: arow.descends
+        text: "󰅂"
+        font.family: shell.fontFamily
+        font.pixelSize: shell.iconSize
+        color: arowHover.hovered ? shell.foreground : shell.muted
+        verticalAlignment: Text.AlignVCenter
+        renderType: Text.NativeRendering
+      }
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      cursorShape: Qt.PointingHandCursor
+      onClicked: arow.picked()
+    }
+  }
+
+  // U+F303 nf-linux-archlinux, scaled 1.03x: its ink box is 62px against the
+  // 64px of the logo it replaces, so it needs the nudge to sit at the same
+  // optical height.
+  component ArchMenu: Text {
+    id: archMod
+
+    Layout.preferredWidth: implicitWidth + 15
+    Layout.preferredHeight: shell.barSize
+    text: ""
+    font.family: shell.fontFamily
+    font.pixelSize: shell.fontSize * 1.03
+    color: shell.foreground
+    horizontalAlignment: Text.AlignHCenter
+    verticalAlignment: Text.AlignVCenter
+    renderType: Text.NativeRendering
+
+    MouseArea {
+      anchors.fill: parent
+      cursorShape: Qt.PointingHandCursor
+      onClicked: shell.togglePanel("arch")
+    }
+
+    PopupWindow {
+      id: archPop
+      visible: shell.openPanel === "arch"
+      grabFocus: true                       // dismiss on any outside click
+      onClosed: {
+        shell.notePanelClosed()
+        shell.archPage = "root"             // never reopens mid-descent
+      }
+      color: "transparent"
+      implicitWidth: 260
+      implicitHeight: archCol.implicitHeight + 34
+      anchor.item: archMod
+      anchor.edges: Edges.Bottom
+      anchor.gravity: Edges.Bottom
+
+      readonly property var page: shell.archPages[shell.archPage]
+      readonly property var rows:
+        (page ? page.items : []).filter(r => r.when !== false)
+
+      PanelFrame {}
+
+      ColumnLayout {
+        id: archCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.topMargin: 20
+        anchors.leftMargin: 14
+        anchors.rightMargin: 14
+        spacing: 6
+
+        // The heading doubles as the way back. At root it is only a title; one
+        // level down it grows a chevron and the whole strip becomes the button,
+        // which is a much larger target than the glyph alone.
+        Item {
+          Layout.fillWidth: true
+          implicitHeight: shell.fontHeading + 6
+
+          Text {
+            id: archBackGlyph
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            visible: shell.archPage !== "root"
+            text: "󰅁"
+            font.family: shell.fontFamily
+            font.pixelSize: shell.iconSize
+            color: archHeadHover.hovered ? shell.foreground : shell.accent
+            renderType: Text.NativeRendering
+          }
+
+          Text {
+            anchors.left: archBackGlyph.visible ? archBackGlyph.right : parent.left
+            anchors.leftMargin: archBackGlyph.visible ? 6 : 0
+            anchors.verticalCenter: parent.verticalCenter
+            text: archPop.page ? archPop.page.title : ""
+            font.family: shell.fontFamily
+            font.pixelSize: shell.fontHeading
+            font.bold: true
+            color: shell.foreground
+            renderType: Text.NativeRendering
+          }
+
+          HoverHandler { id: archHeadHover; enabled: shell.archPage !== "root" }
+
+          MouseArea {
+            anchors.fill: parent
+            enabled: shell.archPage !== "root"
+            cursorShape: Qt.PointingHandCursor
+            onClicked: shell.archBack()
+          }
+        }
+
+        PanelSeparator {}
+
+        Repeater {
+          model: archPop.rows
+
+          ArchRow {
+            required property var modelData
+
+            glyph: modelData.g
+            label: modelData.label
+            hint: modelData.sub || ""
+            descends: modelData.page !== undefined
+            danger: modelData.danger === true
+            onPicked: modelData.page !== undefined
+              ? shell.archDescend(modelData.page)
+              : shell.archRun(modelData.act)
+          }
+        }
+      }
+    }
+  }
+
+  // 1-5 always shown, 6-10 only once they exist. Focused collapses to a dot
+  // (U+F14FB); an empty workspace sits at half opacity.
+  component Workspaces: RowLayout {
+    spacing: 1
+
+    Repeater {
+      model: {
+        var ids = [1, 2, 3, 4, 5]
+        for (const w of Hyprland.workspaces.values)
+          if (w.id > 5 && w.id <= 10) ids.push(w.id)
+        return ids.sort((a, b) => a - b)
+      }
+
+      Text {
+        required property int modelData
+        readonly property var ws: Hyprland.workspaces.values.find(w => w.id === modelData) ?? null
+        readonly property bool focused: Hyprland.focusedWorkspace?.id === modelData
+
+        Layout.preferredWidth: 20
+        Layout.preferredHeight: shell.barSize
+        text: focused ? "󱓻" : (modelData === 10 ? "0" : String(modelData))
+        opacity: focused || (ws?.toplevels.values.length ?? 0) > 0 ? 1 : 0.5
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontSize
+        color: shell.foreground
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        renderType: Text.NativeRendering
+
+        MouseArea {
+          anchors.fill: parent
+          cursorShape: Qt.PointingHandCursor
+          onClicked: Hyprland.dispatch("workspace " + modelData)
+        }
+      }
+    }
+  }
+
+  // Left-click swaps to the long form. The bar's horizontal center is pinned
+  // to this module, so everything else in the center flanks it.
+  component Clock: Text {
+    property bool alt: false
+
+    Layout.preferredHeight: shell.barSize
+    Layout.leftMargin: 6
+    Layout.rightMargin: 6
+    text: Qt.formatDateTime(clockTick.date,
+      alt ? "d MMMM 'W'ww yyyy" : "dddd HH:mm")
+    font.family: shell.fontFamily
+    font.pixelSize: shell.fontSize
+    color: shell.foreground
+    verticalAlignment: Text.AlignVCenter
+    renderType: Text.NativeRendering
+
+    SystemClock { id: clockTick; precision: SystemClock.Minutes }
+
+    MouseArea {
+      anchors.fill: parent
+      cursorShape: Qt.PointingHandCursor
+      onClicked: parent.alt = !parent.alt
+    }
+  }
+
+
+  // ==========================================================================
+  // Right section. Glyph vocabulary is README.md's; ladders, thresholds and
+  // button bindings are Omarchy's (shell/plugins/panels/*/Model.js, quattro),
+  // so the two bars pick the same glyph for the same state.
+  //
+  // Every module is one glyph plus a panel hung under it. Left click opens the
+  // panel, and the extra buttons Omarchy binds still work: right = mute /
+  // toggle radio / toggle percentage, scroll = volume.
+  // ==========================================================================
+
+  // ------------------------------------------------------------ panel chrome
+  // The same two-rectangle trick as Island: outer is the gradient stroke, inner
+  // insets by the stroke width. Panels share the bar's edge on purpose.
+  component PanelFrame: Rectangle {
+    anchors.fill: parent
+    anchors.topMargin: 6                     // float clear of the bar strip
+    radius: shell.islandRadius
+    gradient: Gradient {
+      orientation: Gradient.Horizontal
+      GradientStop { position: 0.0; color: shell.borderStart }
+      GradientStop { position: 1.0; color: shell.borderEnd }
+    }
+    Rectangle {
+      anchors.fill: parent
+      anchors.margins: shell.islandBorderWidth
+      radius: parent.radius - shell.islandBorderWidth
+      color: Qt.rgba(shell.background.r, shell.background.g,
+                     shell.background.b, shell.islandAlpha)
+    }
+  }
+
+  component PanelTitle: Text {
+    Layout.fillWidth: true
+    font.family: shell.fontFamily
+    font.pixelSize: shell.fontSize
+    font.bold: true
+    color: shell.foreground
+    renderType: Text.NativeRendering
+  }
+
+  component PanelLabel: Text {
+    Layout.fillWidth: true
+    font.family: shell.fontFamily
+    font.pixelSize: shell.fontSize - 1
+    color: shell.muted
+    renderType: Text.NativeRendering
+  }
+
+  // label on the left, value hard right — the whole panel reads as a table.
+  component PanelKV: RowLayout {
+    id: kv
+    property string key: ""
+    property string value: ""
+    Layout.fillWidth: true
+    spacing: 8
+    Text {
+      text: kv.key
+      font.family: shell.fontFamily
+      font.pixelSize: shell.fontSize - 1
+      color: shell.muted
+      renderType: Text.NativeRendering
+    }
+    Item { Layout.fillWidth: true }
+    Text {
+      text: kv.value
+      font.family: shell.fontFamily
+      font.pixelSize: shell.fontSize - 1
+      color: shell.foreground
+      renderType: Text.NativeRendering
+    }
+  }
+
+  // Hero block: big glyph, then a bold title over a dim letter-spaced status
+  // line, then whatever control the panel puts on the right. Omarchy's layout,
+  // 14px between the glyph and the labels.
+  component PanelHero: Item {
+    id: hero
+    property string glyph: ""
+    property string title: ""
+    property string status: ""
+    property bool dimmed: false
+
+    Layout.fillWidth: true
+    implicitHeight: Math.max(heroGlyph.implicitHeight, heroLabels.implicitHeight)
+
+    Text {
+      id: heroGlyph
+      anchors.left: parent.left
+      anchors.verticalCenter: parent.verticalCenter
+      text: hero.glyph
+      font.family: shell.fontFamily
+      font.pixelSize: shell.fontDisplay
+      color: shell.foreground
+      opacity: hero.dimmed ? 0.5 : 1
+      renderType: Text.NativeRendering
+    }
+
+    ColumnLayout {
+      id: heroLabels
+      anchors.left: heroGlyph.right
+      anchors.leftMargin: 14
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: 2
+
+      Text {
+        text: hero.title
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontTitle
+        font.bold: true
+        color: shell.foreground
+        renderType: Text.NativeRendering
+      }
+      Text {
+        visible: hero.status !== ""
+        text: hero.status.toUpperCase()
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontCaption
+        font.bold: true
+        font.letterSpacing: 1.2
+        color: Qt.darker(shell.foreground, 1.4)
+        renderType: Text.NativeRendering
+      }
+    }
+  }
+
+  component PanelSectionHeader: Text {
+    Layout.fillWidth: true
+    Layout.topMargin: 4
+    font.family: shell.fontFamily
+    font.pixelSize: shell.fontCaption
+    font.bold: true
+    font.letterSpacing: 1.2
+    color: Qt.darker(shell.foreground, 1.4)
+    renderType: Text.NativeRendering
+  }
+
+  component PanelSeparator: Rectangle {
+    Layout.fillWidth: true
+    implicitHeight: 1
+    color: shell.selection
+  }
+
+  component PanelEmpty: Text {
+    Layout.fillWidth: true
+    font.family: shell.fontFamily
+    font.pixelSize: shell.fontBodySmall
+    color: Qt.darker(shell.foreground, 1.5)
+    wrapMode: Text.WordWrap
+    renderType: Text.NativeRendering
+  }
+
+  // Small square icon button, as Omarchy's PanelActionButton.
+  component PanelActionButton: Rectangle {
+    id: pab
+    property string glyph: ""
+    property bool danger: false
+    signal clicked()
+
+    implicitWidth: 24
+    implicitHeight: 22
+    radius: 5
+    color: pabHover.hovered ? shell.selection : "transparent"
+    border.width: 1
+    border.color: pabHover.hovered
+      ? (pab.danger ? shell.urgent : shell.accent) : "transparent"
+
+    HoverHandler { id: pabHover }
+
+    Text {
+      anchors.centerIn: parent
+      text: pab.glyph
+      font.family: shell.fontFamily
+      font.pixelSize: shell.fontBody
+      color: pab.danger ? shell.urgent : Qt.darker(shell.foreground, 1.4)
+      renderType: Text.NativeRendering
+    }
+    MouseArea {
+      anchors.fill: parent
+      cursorShape: Qt.PointingHandCursor
+      onClicked: pab.clicked()
+    }
+  }
+
+  // The pill switch Omarchy puts at the right of its hero rows.
+  component ToggleSwitch: Rectangle {
+    id: sw
+    property bool on: false
+    signal toggled()
+
+    implicitWidth: 38
+    implicitHeight: Math.round(shell.fontBody * 1.2)
+    radius: implicitHeight / 2
+    color: sw.on ? shell.selection : "transparent"
+    border.width: 1
+    border.color: sw.on ? shell.accent : shell.selection
+
+    Rectangle {
+      width: parent.height - 6
+      height: width
+      radius: width / 2
+      y: 3
+      x: sw.on ? parent.width - width - 3 : 3
+      color: sw.on ? shell.foreground : Qt.darker(shell.foreground, 1.6)
+      Behavior on x { NumberAnimation { duration: 120; easing.type: Easing.OutQuint } }
+    }
+    MouseArea {
+      anchors.fill: parent
+      cursorShape: Qt.PointingHandCursor
+      onClicked: sw.toggled()
+    }
+  }
+
+  // One label/value pair for the stats grid.
+  component PanelStat: RowLayout {
+    id: st
+    property string key: ""
+    property string value: ""
+    Layout.fillWidth: true
+    spacing: 6
+    Text {
+      text: st.key
+      font.family: shell.fontFamily
+      font.pixelSize: shell.fontBodySmall
+      color: shell.foreground
+      opacity: 0.6
+      renderType: Text.NativeRendering
+    }
+    Item { Layout.fillWidth: true }
+    Text {
+      text: st.value
+      font.family: shell.fontFamily
+      font.pixelSize: shell.fontBodySmall
+      color: shell.foreground
+      horizontalAlignment: Text.AlignRight
+      renderType: Text.NativeRendering
+    }
+  }
+
+  component PanelChip: Rectangle {
+    id: chip
+    property string text: ""
+    property bool active: false
+    signal clicked()
+
+    implicitWidth: chipText.implicitWidth + 14
+    implicitHeight: shell.fontSize + 10
+    radius: 5
+    color: chip.active ? shell.selection : "transparent"
+    border.width: 1
+    border.color: chip.active ? shell.accent : shell.selection
+
+    Text {
+      id: chipText
+      anchors.centerIn: parent
+      text: chip.text
+      font.family: shell.fontFamily
+      font.pixelSize: shell.fontSize - 1
+      color: chip.active ? shell.foreground : shell.muted
+      renderType: Text.NativeRendering
+    }
+    MouseArea {
+      anchors.fill: parent
+      cursorShape: Qt.PointingHandCursor
+      onClicked: chip.clicked()
+    }
+  }
+
+  // Hand-rolled rather than QtQuick.Controls: a Controls Slider drags its own
+  // style in and would not match anything else here.
+  component PanelSlider: Item {
+    id: sl
+    property real value: 0                   // 0..1
+    signal moved(real v)
+
+    Layout.fillWidth: true
+    implicitHeight: 16
+
+    Rectangle {
+      anchors.verticalCenter: parent.verticalCenter
+      width: parent.width
+      height: 4
+      radius: 2
+      color: shell.selection
+
+      Rectangle {
+        width: parent.width * Math.max(0, Math.min(1, sl.value))
+        height: parent.height
+        radius: 2
+        color: shell.foreground
+      }
+    }
+    MouseArea {
+      anchors.fill: parent
+      cursorShape: Qt.PointingHandCursor
+      function pick(x) { sl.moved(Math.max(0, Math.min(1, x / width))) }
+      onPressed: mouse => pick(mouse.x)
+      onPositionChanged: mouse => { if (pressed) pick(mouse.x) }
+    }
+  }
+
+  // A clickable list row: name on the left, state on the right.
+  component PanelRow: Rectangle {
+    id: row
+    property string text: ""
+    property string trailing: ""
+    property bool current: false
+    signal clicked()
+
+    Layout.fillWidth: true
+    implicitHeight: shell.fontSize + 10
+    radius: 5
+    color: rowHover.hovered ? shell.selection : "transparent"
+
+    HoverHandler { id: rowHover }
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: 6
+      anchors.rightMargin: 6
+      spacing: 6
+      Text {
+        Layout.fillWidth: true
+        text: row.text
+        elide: Text.ElideRight
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontSize - 1
+        color: row.current ? shell.foreground : shell.muted
+        renderType: Text.NativeRendering
+      }
+      Text {
+        text: row.trailing
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontSize - 1
+        color: row.current ? shell.accent : shell.muted
+        renderType: Text.NativeRendering
+      }
+    }
+    MouseArea {
+      anchors.fill: parent
+      cursorShape: Qt.PointingHandCursor
+      onClicked: row.clicked()
+    }
+  }
+
+  // One Bluetooth device. Omarchy's DeviceRow: glyph, name over a status line,
+  // and a forget button that appears only on hover and only where it applies.
+  component BtRow: Rectangle {
+    id: btRow
+    property var dev: null
+    property string section: ""
+
+    Layout.fillWidth: true
+    implicitHeight: 40
+    radius: 6
+    color: btRowHover.hovered ? shell.selection : "transparent"
+
+    readonly property bool busy: dev
+      ? (dev.pairing || dev.state === BluetoothDeviceState.Connecting
+         || dev.state === BluetoothDeviceState.Disconnecting)
+      : false
+    readonly property color statusColor: dev && (dev.connected || busy)
+      ? shell.foreground : Qt.darker(shell.foreground, 1.4)
+    readonly property string statusText: {
+      if (!dev) return ""
+      if (dev.state === BluetoothDeviceState.Disconnecting) return "Disconnecting…"
+      if (dev.pairing || dev.state === BluetoothDeviceState.Connecting) return "Connecting…"
+      if (dev.connected)
+        return dev.batteryAvailable
+          ? Math.round(dev.battery * 100) + "%"
+          : (section === "connected" ? "" : "Connected")
+      return ""
+    }
+
+    HoverHandler { id: btRowHover }
+
+    MouseArea {
+      anchors.fill: parent
+      cursorShape: Qt.PointingHandCursor
+      onClicked: {
+        const d = btRow.dev
+        if (!d) return
+        if (d.connected) d.disconnect()
+        else if (d.paired || d.bonded) d.connect()
+        else d.pair()            // an unknown device has to pair first
+      }
+    }
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: 10
+      anchors.rightMargin: 10
+      spacing: 10
+
+      Text {
+        text: btRow.dev && btRow.dev.connected ? "󰂱" : "󰂯"
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontHeading
+        color: btRow.statusColor
+        renderType: Text.NativeRendering
+      }
+
+      ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 1
+        Text {
+          Layout.fillWidth: true
+          text: btRow.dev ? (btRow.dev.name || btRow.dev.deviceName || "Device") : ""
+          elide: Text.ElideRight
+          font.family: shell.fontFamily
+          font.pixelSize: shell.fontBody
+          color: shell.foreground
+          renderType: Text.NativeRendering
+        }
+        Text {
+          Layout.fillWidth: true
+          visible: btRow.statusText !== ""
+          text: btRow.statusText
+          elide: Text.ElideRight
+          font.family: shell.fontFamily
+          font.pixelSize: shell.fontCaption
+          color: btRow.statusColor
+          renderType: Text.NativeRendering
+        }
+      }
+
+      PanelActionButton {
+        visible: btRowHover.hovered && btRow.section !== "found"
+        glyph: "󰅙"
+        danger: true
+        onClicked: if (btRow.dev) btRow.dev.forget()
+      }
+    }
+  }
+
+  // One Wi-Fi network. Glyph, SSID over a status line, a lock or a forget
+  // button on the right, and the passphrase prompt expanding underneath.
+  component NetRow: Item {
+    id: nr
+    property var net: null
+    property var pop: null
+
+    readonly property bool asking: net && pop && pop.askSsid === net.name
+    readonly property bool busy: net && pop && pop.busySsid === net.name
+    readonly property bool failed: net && pop && pop.failSsid === net.name
+    readonly property bool secured: net
+      && net.sec !== "" && net.sec !== "--" && !/open|none/i.test(net.sec)
+
+    implicitHeight: rowBody.height + (asking ? prompt.height + 4 : 0)
+
+    readonly property string statusText: {
+      if (!net) return ""
+      if (busy) return "Connecting…"
+      if (failed) return pop.failText
+      if (net.conn) return "Connected"
+      if (net.saved) return "Saved"
+      return ""
+    }
+    readonly property color statusColor: failed ? shell.urgent
+      : (net && (net.conn || busy) ? shell.foreground : Qt.darker(shell.foreground, 1.4))
+
+    Rectangle {
+      id: rowBody
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.top: parent.top
+      height: 40
+      radius: 6
+      color: nrHover.hovered ? shell.selection : "transparent"
+
+      HoverHandler { id: nrHover }
+
+      MouseArea {
+        anchors.fill: parent
+        cursorShape: Qt.PointingHandCursor
+        onClicked: if (nr.net) nr.pop.activate(nr.net)
+      }
+
+      RowLayout {
+        anchors.fill: parent
+        anchors.leftMargin: 10
+        anchors.rightMargin: 10
+        spacing: 10
+
+        Text {
+          text: nr.net ? nr.pop.glyphFor(nr.net.signal) : ""
+          font.family: shell.fontFamily
+          font.pixelSize: shell.fontHeading
+          color: nr.statusColor
+          renderType: Text.NativeRendering
+        }
+
+        ColumnLayout {
+          Layout.fillWidth: true
+          spacing: 1
+          Text {
+            Layout.fillWidth: true
+            text: nr.net ? (nr.net.name || "Hidden") : ""
+            elide: Text.ElideRight
+            font.family: shell.fontFamily
+            font.pixelSize: shell.fontBody
+            color: shell.foreground
+            renderType: Text.NativeRendering
+          }
+          Text {
+            Layout.fillWidth: true
+            visible: nr.statusText !== ""
+            text: nr.statusText
+            elide: Text.ElideRight
+            font.family: shell.fontFamily
+            font.pixelSize: shell.fontCaption
+            color: nr.statusColor
+            renderType: Text.NativeRendering
+          }
+        }
+
+        PanelActionButton {
+          visible: nrHover.hovered && nr.net && nr.net.saved
+          glyph: "󰅙"
+          danger: true
+          onClicked: if (nr.net) nr.pop.forget(nr.net)
+        }
+
+        Text {
+          visible: !(nrHover.hovered && nr.net && nr.net.saved) && nr.secured
+          text: "󰌾"
+          font.family: shell.fontFamily
+          font.pixelSize: shell.fontBodySmall
+          color: Qt.darker(shell.foreground, 1.4)
+          renderType: Text.NativeRendering
+        }
+      }
+    }
+
+    // Inline prompt, as Omarchy expands one under the row it belongs to.
+    RowLayout {
+      id: prompt
+      visible: nr.asking
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.top: rowBody.bottom
+      anchors.topMargin: 4
+      anchors.leftMargin: 10
+      anchors.rightMargin: 10
+      height: visible ? 28 : 0
+      spacing: 8
+
+      onVisibleChanged: if (visible) pskField.forceActiveFocus()
+
+      Rectangle {
+        Layout.fillWidth: true
+        height: 26
+        radius: 5
+        color: Qt.rgba(0, 0, 0, 0.25)
+        border.width: 1
+        border.color: shell.selection
+
+        TextInput {
+          id: pskField
+          anchors.fill: parent
+          anchors.leftMargin: 8
+          anchors.rightMargin: 8
+          verticalAlignment: TextInput.AlignVCenter
+          echoMode: TextInput.Password
+          passwordCharacter: "•"
+          font.family: shell.fontFamily
+          font.pixelSize: shell.fontBodySmall
+          color: shell.foreground
+          clip: true
+
+          Keys.onEscapePressed: { nr.pop.askSsid = ""; text = "" }
+          Keys.onReturnPressed: { nr.pop.join(nr.net, text); text = "" }
+          Keys.onEnterPressed:  { nr.pop.join(nr.net, text); text = "" }
+
+          Text {
+            anchors.fill: parent
+            visible: pskField.text.length === 0
+            text: "Passphrase"
+            font: pskField.font
+            color: Qt.darker(shell.foreground, 1.6)
+            verticalAlignment: Text.AlignVCenter
+            renderType: Text.NativeRendering
+          }
+        }
+      }
+
+      PanelActionButton {
+        glyph: "󰄬"
+        onClicked: { nr.pop.join(nr.net, pskField.text); pskField.text = "" }
+      }
+    }
+  }
+
+  // One audio device (sink or source). Bold when it is the active one, with a
+  // dot as the selected marker.
+  component AudioDeviceRow: Rectangle {
+    id: adr
+    property var node: null
+    property bool active: false
+    property bool input: false
+    signal picked()
+
+    Layout.fillWidth: true
+    implicitHeight: 30
+    radius: 6
+    color: adrHover.hovered ? shell.selection : "transparent"
+
+    HoverHandler { id: adrHover }
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: 6
+      anchors.rightMargin: 6
+      spacing: 8
+
+      Text {
+        Layout.preferredWidth: 22
+        horizontalAlignment: Text.AlignHCenter
+        text: adr.input ? "󰍬" : "󰕾"
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontBody
+        color: adr.active ? shell.foreground : Qt.darker(shell.foreground, 1.4)
+        renderType: Text.NativeRendering
+      }
+
+      Text {
+        Layout.fillWidth: true
+        text: adr.node
+          ? (adr.node.description || adr.node.nickname || adr.node.name || "") : ""
+        elide: Text.ElideRight
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontBody
+        font.bold: adr.active
+        color: shell.foreground
+        renderType: Text.NativeRendering
+      }
+
+      Text {
+        visible: adr.active
+        text: "󱓻"
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontCaption
+        color: shell.accent
+        renderType: Text.NativeRendering
+      }
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      z: -1
+      cursorShape: Qt.PointingHandCursor
+      onClicked: adr.picked()
+    }
+  }
+
+  // Power-profile pill: glyph over label, bordered, active one highlighted.
+  component ProfilePill: Rectangle {
+    id: pp
+    property string glyph: ""
+    property string label: ""
+    property bool active: false
+    signal picked()
+
+    implicitHeight: 30
+    radius: 6
+    color: pp.active ? shell.selection : "transparent"
+    border.width: 1
+    border.color: pp.active ? shell.accent
+      : (ppHover.hovered ? shell.selection : Qt.darker(shell.selection, 1.3))
+
+    HoverHandler { id: ppHover }
+
+    RowLayout {
+      anchors.centerIn: parent
+      spacing: 5
+      Text {
+        text: pp.glyph
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontBody
+        color: pp.active ? shell.foreground : Qt.darker(shell.foreground, 1.4)
+        renderType: Text.NativeRendering
+      }
+      Text {
+        text: pp.label
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontCaption
+        color: pp.active ? shell.foreground : Qt.darker(shell.foreground, 1.4)
+        renderType: Text.NativeRendering
+      }
+    }
+    MouseArea {
+      anchors.fill: parent
+      cursorShape: Qt.PointingHandCursor
+      onClicked: pp.picked()
+    }
+  }
+
+  // ------------------------------------------------------------------ modules
+
+  // Tray. Hover reveals, left click activates, right click opens the app's own
+  // DBus menu — which is the "manage" half of Omarchy's tray behavior.
+  component Tray: RowLayout {
+    id: trayRow
+    readonly property bool revealed: trayHover.hovered
+    property var menuItem: null
+
+    visible: SystemTray.items.values.length > 0
+    spacing: revealed ? 4 : 0
+
+    HoverHandler { id: trayHover }
+
+    Text {
+      Layout.preferredHeight: shell.barSize
+      Layout.leftMargin: shell.iconGap
+      text: "󰅁"
+      font.family: shell.fontFamily
+      font.pixelSize: shell.iconSize
+      color: shell.foreground
+      opacity: trayRow.revealed ? 0.5 : 1
+      verticalAlignment: Text.AlignVCenter
+      renderType: Text.NativeRendering
+    }
+
+    Repeater {
+      model: SystemTray.items
+
+      IconImage {
+        id: trayIcon
+        required property var modelData
+        source: modelData.icon
+        implicitSize: shell.iconSize + 2
+        Layout.preferredWidth: trayRow.revealed ? implicitSize : 0
+        Layout.alignment: Qt.AlignVCenter
+        opacity: trayRow.revealed ? 1 : 0
+        clip: true
+
+        Behavior on Layout.preferredWidth { NumberAnimation { duration: 120 } }
+        Behavior on opacity { NumberAnimation { duration: 120 } }
+
+        MouseArea {
+          anchors.fill: parent
+          acceptedButtons: Qt.LeftButton | Qt.RightButton
+          cursorShape: Qt.PointingHandCursor
+          onClicked: mouse => {
+            if (mouse.button === Qt.RightButton && trayIcon.modelData.hasMenu) {
+              trayRow.menuItem = trayIcon.modelData
+              shell.openPanel = "tray"
+            } else {
+              trayIcon.modelData.activate()
+            }
+          }
+        }
+      }
+    }
+
+    // The app supplies this menu over DBus; QsMenuOpener turns the handle into
+    // a model. Entries are triggered by emitting their own triggered signal.
+    PopupWindow {
+      id: trayMenu
+      visible: shell.openPanel === "tray" && trayRow.menuItem !== null
+      grabFocus: true                       // dismiss on any outside click
+      onClosed: shell.notePanelClosed()
+      color: "transparent"
+      implicitWidth: 220
+      implicitHeight: menuCol.implicitHeight + 26
+      anchor.item: trayRow
+      anchor.edges: Edges.Bottom
+      anchor.gravity: Edges.Bottom
+
+      PanelFrame {}
+
+      QsMenuOpener {
+        id: opener
+        menu: trayRow.menuItem ? trayRow.menuItem.menu : null
+      }
+
+      ColumnLayout {
+        id: menuCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.topMargin: 16
+        anchors.leftMargin: 10
+        anchors.rightMargin: 10
+        spacing: 2
+
+        Repeater {
+          model: opener.children
+
+          Item {
+            required property var modelData
+            Layout.fillWidth: true
+            implicitHeight: modelData.isSeparator ? 7 : shell.fontSize + 8
+
+            Rectangle {
+              visible: parent.modelData.isSeparator
+              anchors.verticalCenter: parent.verticalCenter
+              width: parent.width
+              height: 1
+              color: shell.selection
+            }
+
+            PanelRow {
+              visible: !parent.modelData.isSeparator
+              anchors.fill: parent
+              text: parent.modelData.text || ""
+              current: parent.modelData.enabled
+              onClicked: {
+                parent.modelData.triggered()
+                shell.openPanel = ""
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Hidden unless a tailnet exists, which is how Omarchy treats it: an optional
+  // service widget, not a permanently dark icon.
+  component Tailscale: Text {
+    visible: shell.tailscaleState !== "absent"
+    Layout.preferredHeight: shell.barSize
+    Layout.leftMargin: shell.iconGap
+    Layout.rightMargin: shell.iconGap
+    text: shell.tailscaleState === "up" ? "󰖂" : "󰀲"
+    opacity: shell.tailscaleState === "up" ? 1 : 0.5
+    font.family: shell.fontFamily
+    font.pixelSize: shell.iconSize
+    color: shell.foreground
+    verticalAlignment: Text.AlignVCenter
+    renderType: Text.NativeRendering
+  }
+
+  // Right click toggles the radio. A connected device that reports a battery
+  // shows it, which is as close as one module gets to README's AirPods entry:
+  // per-bud levels are not something BlueZ exposes.
+  component BluetoothStatus: Text {
+    id: btMod
+    // defaultAdapter can still be null seconds after login — the adapter shows
+    // up on BlueZ's bus after the shell has already started, and this module
+    // used to hide itself for as long as that took, which read as "Bluetooth
+    // is gone". The model is the more reliable of the two, so fall back to it,
+    // and let the probe's hardware check decide visibility instead.
+    readonly property var adapter: Bluetooth.defaultAdapter
+      ?? (Bluetooth.adapters.values.length > 0 ? Bluetooth.adapters.values[0] : null)
+    readonly property bool radioOn: adapter ? adapter.enabled : false
+    readonly property var linked: {
+      for (const d of Bluetooth.devices.values) if (d.connected) return d
+      return null
+    }
+
+    visible: !!adapter || shell.btPresent
+    Layout.preferredHeight: shell.barSize
+    Layout.leftMargin: shell.iconGap
+    Layout.rightMargin: shell.iconGap
+    text: {
+      if (!radioOn) return "󰂲"
+      if (!linked) return "󰂯"
+      return linked.batteryAvailable
+        ? "󰂱 " + Math.round(linked.battery * 100) + "%"
+        : "󰂱"
+    }
+    opacity: radioOn ? 1 : 0.5
+    font.family: shell.fontFamily
+    font.pixelSize: shell.iconSize
+    color: shell.foreground
+    verticalAlignment: Text.AlignVCenter
+    renderType: Text.NativeRendering
+
+    MouseArea {
+      anchors.fill: parent
+      acceptedButtons: Qt.LeftButton | Qt.RightButton
+      cursorShape: Qt.PointingHandCursor
+      onClicked: mouse => {
+        if (mouse.button === Qt.RightButton) {
+          if (btMod.adapter) btMod.adapter.enabled = !btMod.adapter.enabled
+        } else {
+          shell.togglePanel("bluetooth")
+        }
+      }
+    }
+
+    PopupWindow {
+      id: btPop
+      visible: shell.openPanel === "bluetooth"
+      grabFocus: true                       // dismiss on any outside click
+      onClosed: shell.notePanelClosed()
+      color: "transparent"
+      implicitWidth: 380
+      implicitHeight: btCol.implicitHeight + 34
+      anchor.item: btMod
+      anchor.rect: shell.floatPanels
+        ? shell.centerRect(btMod, btPop.implicitWidth, btPop.implicitHeight)
+        : Qt.rect(0, 0, btMod.width, btMod.height)
+      anchor.edges:   shell.floatPanels ? (Edges.Top | Edges.Left)
+                                          : Edges.Bottom
+      anchor.gravity: shell.floatPanels ? (Edges.Bottom | Edges.Right)
+                                          : Edges.Bottom
+
+      // Omarchy scans while its panel is open and stops when it closes, which
+      // is what lets its empty state say "Scanning for devices…" and mean it.
+      onVisibleChanged: if (btMod.adapter) btMod.adapter.discovering = visible
+
+      // hasHumanName: BlueZ hands back plenty of entries named after their own
+      // MAC or a bare UUID. Omarchy drops those; a list of hex strings is worse
+      // than a short list.
+      function human(d) {
+        const n = (d.name || d.deviceName || "").trim()
+        if (n === "") return false
+        if (/^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$/.test(n)) return false
+        if (/^[0-9A-Fa-f-]{16,}$/.test(n)) return false
+        return true
+      }
+      function label(d) { return d.name || d.deviceName || d.address || "Device" }
+      function byLabel(a, b) { return btPop.label(a).localeCompare(btPop.label(b)) }
+
+      // deviceLists: connected / known / discovered, each sorted by label.
+      readonly property var devConnected: {
+        const o = []
+        for (const d of Bluetooth.devices.values) if (human(d) && d.connected) o.push(d)
+        return o.sort(byLabel)
+      }
+      readonly property var devKnown: {
+        const o = []
+        for (const d of Bluetooth.devices.values)
+          if (human(d) && !d.connected && (d.paired || d.bonded || d.trusted)) o.push(d)
+        return o.sort(byLabel)
+      }
+      readonly property var devFound: {
+        const o = []
+        for (const d of Bluetooth.devices.values)
+          if (human(d) && !d.connected && !(d.paired || d.bonded || d.trusted)) o.push(d)
+        return o.sort(byLabel)
+      }
+
+      readonly property string heroStatus: {
+        if (!btMod.adapter) return "no adapter"
+        if (!btMod.radioOn) return "off"
+        if (devConnected.length > 0) return label(devConnected[0])
+        return btMod.adapter.discovering ? "scanning" : "on"
+      }
+
+      PanelFrame {}
+
+      ColumnLayout {
+        id: btCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.topMargin: 20
+        anchors.leftMargin: 14
+        anchors.rightMargin: 14
+        spacing: 14
+
+        Item {
+          Layout.fillWidth: true
+          implicitHeight: btHero.implicitHeight
+
+          PanelHero {
+            id: btHero
+            anchors.left: parent.left
+            anchors.right: btSwitch.left
+            anchors.rightMargin: 10
+            glyph: btMod.radioOn
+              ? (btPop.devConnected.length > 0 ? "󰂱" : "󰂯")
+              : "󰂲"
+            title: "Bluetooth"
+            status: btPop.heroStatus
+            dimmed: !btMod.radioOn
+          }
+
+          ToggleSwitch {
+            id: btSwitch
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            on: btMod.radioOn
+            onToggled: if (btMod.adapter) btMod.adapter.enabled = !btMod.adapter.enabled
+          }
+        }
+
+        PanelSeparator { visible: btMod.radioOn }
+
+        PanelEmpty {
+          visible: !btMod.adapter
+          text: "No Bluetooth adapter."
+        }
+        PanelEmpty {
+          visible: !!btMod.adapter && !btMod.radioOn
+          text: "Turn Bluetooth on to scan."
+        }
+        PanelEmpty {
+          visible: btMod.radioOn && btPop.devConnected.length === 0
+                   && btPop.devKnown.length === 0 && btPop.devFound.length === 0
+          text: "Scanning for devices…"
+        }
+
+        PanelSectionHeader {
+          visible: btPop.devConnected.length > 0
+          text: "Connected"
+        }
+        Repeater {
+          model: btPop.devConnected
+          BtRow { required property var modelData; dev: modelData; section: "connected" }
+        }
+
+        PanelSeparator {
+          visible: btPop.devConnected.length > 0
+                   && (btPop.devKnown.length > 0 || btPop.devFound.length > 0)
+        }
+
+        PanelSectionHeader {
+          visible: btPop.devKnown.length > 0
+          text: "Paired"
+        }
+        Repeater {
+          model: btPop.devKnown
+          BtRow { required property var modelData; dev: modelData; section: "known" }
+        }
+
+        PanelSectionHeader {
+          visible: btPop.devFound.length > 0
+          text: "Available"
+        }
+        Repeater {
+          model: btPop.devFound
+          BtRow { required property var modelData; dev: modelData; section: "found" }
+        }
+      }
+    }
+  }
+
+  // Omarchy's wifiIconFor: index = ceil(strength / 20) - 1, clamped 0-4, so the
+  // bands are 1-20 / 21-40 / 41-60 / 61-80 / 81-100.
+  component Network: Text {
+    id: netMod
+    readonly property var wifiLadder: ["󰤯","󰤟","󰤢","󰤥","󰤨"]
+
+    Layout.preferredHeight: shell.barSize
+    Layout.leftMargin: shell.iconGap
+    Layout.rightMargin: shell.iconGap
+    text: {
+      if (shell.linkKind === "wifi")
+        return wifiLadder[Math.max(0, Math.min(4, Math.ceil(shell.linkStrength / 20) - 1))]
+      return shell.linkKind === "ethernet" ? "󰈀" : "󰤮"
+    }
+    opacity: shell.linkKind === "off" ? 0.5 : 1
+    font.family: shell.fontFamily
+    font.pixelSize: shell.iconSize
+    color: shell.foreground
+    verticalAlignment: Text.AlignVCenter
+    renderType: Text.NativeRendering
+
+    MouseArea {
+      anchors.fill: parent
+      cursorShape: Qt.PointingHandCursor
+      onClicked: shell.togglePanel("network")
+    }
+
+    PopupWindow {
+      id: netPop
+      visible: shell.openPanel === "network"
+      color: "transparent"
+      implicitWidth: 380
+      implicitHeight: netCol.implicitHeight + 34
+      anchor.item: netMod
+      anchor.rect: shell.floatPanels
+        ? shell.centerRect(netMod, netPop.implicitWidth, netPop.implicitHeight)
+        : Qt.rect(0, 0, netMod.width, netMod.height)
+      anchor.edges:   shell.floatPanels ? (Edges.Top | Edges.Left)
+                                          : Edges.Bottom
+      anchor.gravity: shell.floatPanels ? (Edges.Bottom | Edges.Right)
+                                          : Edges.Bottom
+
+      // grabFocus makes this an xdg_popup with a grab, so the compositor
+      // dismisses it when you click anywhere else — including into another
+      // window — and hands us `closed`. It also gives the passphrase field a
+      // keyboard without a separate focus dance.
+      grabFocus: true
+      onClosed: shell.notePanelClosed()
+
+      property string iface: ""
+      property string ip: ""
+      property string gateway: ""
+      property var    nets: []
+      property int    rxRate: 0
+      property int    txRate: 0
+      property real   rxTotal: 0
+      property real   txTotal: 0
+      property string ping: "-"
+      property int    loss: 0
+
+      property string askSsid: ""       // network awaiting a passphrase
+      property string busySsid: ""      // network currently being joined
+      property string failSsid: ""      // last network that refused us
+      property string failText: ""
+
+      readonly property bool nmcliMode: shell.nmReady
+
+      function human(bytes) {
+        if (bytes < 1024) return Math.round(bytes) + " B"
+        if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB"
+        if (bytes < 1024 * 1024 * 1024) return (bytes / 1048576).toFixed(1) + " MB"
+        return (bytes / 1073741824).toFixed(2) + " GB"
+      }
+
+      // Rows in display order: the live one first, then grouped by band with a
+      // section header when the band changes, strongest first inside a band.
+      readonly property var rows: {
+        const list = nets.slice().sort((a, b) => {
+          if (a.conn !== b.conn) return a.conn ? -1 : 1
+          if (a.band !== b.band) return a.band.localeCompare(b.band)
+          return b.signal - a.signal
+        })
+        const out = []
+        let band = null
+        for (const n of list) {
+          if (!n.conn && n.band !== band) {
+            band = n.band
+            if (band) out.push({ header: true, name: band })
+          }
+          out.push({ header: false, net: n })
+        }
+        return out
+      }
+
+      function glyphFor(signal) {
+        const ladder = ["󰤯", "󰤟", "󰤢", "󰤥", "󰤨"]
+        return ladder[Math.max(0, Math.min(4, Math.ceil(signal / 20) - 1))]
+      }
+
+      // ---- actions ---------------------------------------------------------
+      // Every one of these is argv-only except the passphrase, which goes in on
+      // stdin. Omarchy does the same: a secret in argv is readable by any
+      // process that can run ps.
+      Process {
+        id: netAct
+        stdout: StdioCollector { onStreamFinished: {} }
+        stderr: StdioCollector {
+          onStreamFinished: {
+            if (text.trim() !== "") netPop.failText = netPop.reason(text)
+          }
+        }
+        onExited: (code, status) => {
+          const ssid = netPop.busySsid
+          netPop.busySsid = ""
+          if (code === 0) {
+            netPop.failSsid = ""
+            netPop.failText = ""
+            netPop.askSsid = ""
+          } else {
+            netPop.failSsid = ssid
+            if (netPop.failText === "") netPop.failText = "Connection failed"
+            // Wrong or missing secret: put the prompt back up, as Omarchy's
+            // shouldRepromptPassphrase does.
+            if (/secret|password|passphrase|auth/i.test(netPop.failText))
+              netPop.askSsid = ssid
+          }
+          if (!scan.running) scan.running = true
+        }
+      }
+
+      // networkFailureReason: nmcli's wording is not for humans.
+      function reason(err) {
+        const e = err.toLowerCase()
+        if (e.indexOf("secrets were required") !== -1
+            || e.indexOf("no secrets") !== -1) return "Wrong password"
+        if (e.indexOf("timeout") !== -1) return "Timed out"
+        if (e.indexOf("not authorized") !== -1) return "Not authorized"
+        if (e.indexOf("no network with ssid") !== -1) return "Network lost"
+        return "Connection failed"
+      }
+
+      function join(net, psk) {
+        busySsid = net.name
+        failText = ""
+        if (psk !== undefined && psk !== "") {
+          // --ask makes nmcli read the secret from stdin instead of argv.
+          netAct.command = ["nmcli", "--ask", "device", "wifi", "connect", net.name]
+          netAct.stdinEnabled = true
+          netAct.running = true
+          netAct.write(psk + "\n")
+          netAct.stdinEnabled = false          // closing stdin lets nmcli proceed
+        } else if (net.saved) {
+          netAct.command = ["nmcli", "connection", "up", "id", net.name]
+          netAct.running = true
+        } else {
+          netAct.command = ["nmcli", "device", "wifi", "connect", net.name]
+          netAct.running = true
+        }
+      }
+
+      function leave(net) {
+        busySsid = net.name
+        netAct.command = ["nmcli", "connection", "down", "id", net.name]
+        netAct.running = true
+      }
+
+      function forget(net) {
+        netAct.command = ["nmcli", "connection", "delete", "id", net.name]
+        netAct.running = true
+      }
+
+      function activate(net) {
+        if (net.conn) { leave(net); return }
+        if (net.saved) { join(net); return }
+        if (net.sec === "" || net.sec === "--" || /open|none/i.test(net.sec)) { join(net); return }
+        askSsid = (askSsid === net.name) ? "" : net.name    // toggle the prompt
+      }
+
+      Process {
+        id: scan
+        command: ["sh", "-c", shell.scanScript]
+        stdout: StdioCollector {
+          onStreamFinished: {
+            const out = []
+            const saved = {}
+            for (const line of text.split("\n")) {
+              const f = line.trim().split("|")
+              if (f[0] === "IFACE") netPop.iface = f[1] || ""
+              else if (f[0] === "IP") netPop.ip = f[1] || ""
+              else if (f[0] === "SAVED") saved[f[1]] = true
+              else if (f[0] === "GW") netPop.gateway = f[1] || ""
+              else if (f[0] === "RATE") {
+                netPop.rxRate = parseInt(f[1]) || 0
+                netPop.txRate = parseInt(f[2]) || 0
+              }
+              else if (f[0] === "TOTAL") {
+                netPop.rxTotal = parseFloat(f[1]) || 0
+                netPop.txTotal = parseFloat(f[2]) || 0
+              }
+              else if (f[0] === "PING") {
+                netPop.ping = f[1] || "-"
+                netPop.loss = parseInt(f[2]) || 0
+              }
+              else if (f[0] === "NET" && f.length >= 5) {
+                const mhz = parseInt(f[5]) || 0
+                out.push({
+                  conn: f[1] === "1",
+                  name: f[2],
+                  signal: parseInt(f[3]) || 0,
+                  sec: f[4] || "",
+                  saved: saved[f[2]] === true,
+                  band: mhz === 0 ? "" : (mhz < 3000 ? "2.4 GHz" : (mhz < 6000 ? "5 GHz" : "6 GHz"))
+                })
+              }
+            }
+            netPop.nets = out
+          }
+        }
+      }
+
+      Timer {
+        running: netPop.visible
+        repeat: true
+        interval: 8000
+        triggeredOnStart: true
+        onTriggered: if (!scan.running) scan.running = true
+      }
+
+      onVisibleChanged: {
+        if (!visible) { askSsid = ""; failText = ""; failSsid = "" }
+        else if (shell.nmReady && !rescan.running) rescan.running = true
+      }
+
+      PanelFrame {}
+
+      ColumnLayout {
+        id: netCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.topMargin: 20
+        anchors.leftMargin: 14
+        anchors.rightMargin: 14
+        spacing: 14
+
+        Item {
+          Layout.fillWidth: true
+          implicitHeight: netHero.implicitHeight
+
+          PanelHero {
+            id: netHero
+            anchors.left: parent.left
+            anchors.right: netActions.left
+            anchors.rightMargin: 10
+            glyph: shell.linkKind === "wifi" ? netPop.glyphFor(shell.linkStrength)
+                 : shell.linkKind === "ethernet" ? "󰈀" : "󰤮"
+            title: {
+              if (shell.linkKind === "ethernet") return "Ethernet"
+              for (const n of netPop.nets) if (n.conn) return n.name
+              return "Disconnected"
+            }
+            status: {
+              if (shell.linkKind === "off") return "no link"
+              for (const n of netPop.nets)
+                if (n.conn) return (n.band ? n.band + " · " : "") + shell.linkStrength + "%"
+              return shell.linkKind
+            }
+            dimmed: shell.linkKind === "off"
+          }
+
+          RowLayout {
+            id: netActions
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 8
+
+            PanelActionButton {
+              glyph: "󰑐"
+              onClicked: {
+                if (shell.nmReady) rescan.running = true
+                else if (!scan.running) scan.running = true
+              }
+            }
+            Process { id: rescan; command: ["nmcli", "device", "wifi", "rescan"] }
+
+            ToggleSwitch {
+              on: shell.nmReady ? Networking.wifiEnabled : true
+              onToggled: if (shell.nmReady) Networking.wifiEnabled = !Networking.wifiEnabled
+            }
+          }
+        }
+
+        PanelSeparator {}
+
+        // Stats grid: two label/value pairs per line, four visual columns.
+        GridLayout {
+          Layout.fillWidth: true
+          columns: 2
+          columnSpacing: 20
+          rowSpacing: 3
+          visible: shell.linkKind !== "off"
+
+          PanelStat { key: "Ping";       value: netPop.ping === "-" ? "—" : netPop.ping + " ms" }
+          PanelStat { key: "Loss";       value: netPop.loss + "%" }
+          PanelStat { key: "Receiving";  value: netPop.human(netPop.rxRate) + "/s" }
+          PanelStat { key: "Sending";    value: netPop.human(netPop.txRate) + "/s" }
+          PanelStat { key: "Downloaded"; value: netPop.human(netPop.rxTotal) }
+          PanelStat { key: "Uploaded";   value: netPop.human(netPop.txTotal) }
+          PanelStat { key: "Address";    value: netPop.ip || "—" }
+          PanelStat { key: "Gateway";    value: netPop.gateway || "—" }
+        }
+
+        PanelSeparator {}
+
+        PanelEmpty {
+          visible: netPop.nets.length === 0
+          text: "Scanning for networks…"
+        }
+
+        PanelStat {
+          key: "Backend"
+          value: netPop.nmcliMode ? "NetworkManager" : "iwd"
+        }
+
+        Repeater {
+          model: netPop.rows
+
+          // Either a band header or a network row, so one flat model can carry
+          // the sectioning Omarchy shows above each band.
+          Item {
+            required property var modelData
+            Layout.fillWidth: true
+            implicitHeight: modelData.header
+              ? bandHeader.implicitHeight + 6
+              : netRow.implicitHeight
+
+            PanelSectionHeader {
+              id: bandHeader
+              visible: parent.modelData.header
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.bottom: parent.bottom
+              text: parent.modelData.header ? parent.modelData.name : ""
+            }
+
+            NetRow {
+              id: netRow
+              visible: !parent.modelData.header
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.top: parent.top
+              net: parent.modelData.header ? null : parent.modelData.net
+              pop: netPop
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Scroll = volume, right = mute (Omarchy's bindings). The headphone test is
+  // Omarchy's too: match the device blob rather than trust one property, since
+  // PipeWire spells the same headset differently per profile.
+  component AudioOut: Text {
+    id: audioMod
+    readonly property var sink: Pipewire.defaultAudioSink
+    readonly property var pa: sink ? sink.audio : null
+    readonly property bool muted: pa ? pa.muted : false
+    readonly property bool headphones: {
+      if (!sink) return false
+      const p = sink.properties || {}
+      const blob = [sink.name, sink.description, sink.nickname,
+                    p["device.icon-name"] || "", p["device.product.name"] || ""]
+                   .join(" ").toLowerCase()
+      return ["headphone", "headset", "earbud", "earphone", "airpod"]
+             .some(k => blob.indexOf(k) !== -1)
+    }
+    // media.class is the only field that reliably says what a node is: filtering
+    // on isSink/isStream also lets in Dummy-Driver, Freewheel-Driver and the
+    // MIDI bridges, which are not devices anyone wants in a picker.
+    function mediaClass(n) {
+      const p = n.properties || {}
+      return p["media.class"] || ""
+    }
+    readonly property var sinks: {
+      const out = []
+      for (const n of Pipewire.nodes.values)
+        if (mediaClass(n) === "Audio/Sink") out.push(n)
+      return out
+    }
+    readonly property var streams: {
+      const out = []
+      for (const n of Pipewire.nodes.values)
+        if (mediaClass(n).indexOf("Stream/Output") === 0 && n.audio) out.push(n)
+      return out
+    }
+
+    visible: !!sink
+    Layout.preferredHeight: shell.barSize
+    Layout.leftMargin: shell.iconGap
+    Layout.rightMargin: shell.iconGap
+    text: shell.volumeGlyph(pa ? pa.volume : 0, muted)
+    opacity: muted ? 0.5 : 1
+    font.family: shell.fontFamily
+    font.pixelSize: shell.iconSize
+    color: shell.foreground
+    verticalAlignment: Text.AlignVCenter
+    renderType: Text.NativeRendering
+
+    MouseArea {
+      anchors.fill: parent
+      acceptedButtons: Qt.LeftButton | Qt.RightButton
+      cursorShape: Qt.PointingHandCursor
+      onClicked: mouse => {
+        if (mouse.button === Qt.RightButton) {
+          if (audioMod.pa) audioMod.pa.muted = !audioMod.pa.muted
+        } else {
+          shell.togglePanel("audio")
+        }
+      }
+      onWheel: wheel => {
+        if (!audioMod.pa) return
+        const step = wheel.angleDelta.y > 0 ? 0.05 : -0.05
+        audioMod.pa.volume = Math.max(0, Math.min(1, audioMod.pa.volume + step))
+      }
+    }
+
+    PopupWindow {
+      id: audioPop
+      visible: shell.openPanel === "audio"
+      grabFocus: true                       // dismiss on any outside click
+      onClosed: shell.notePanelClosed()
+      color: "transparent"
+      implicitWidth: 380
+      implicitHeight: Math.min(audioCol.implicitHeight + 34, 560)
+      anchor.item: audioMod
+      anchor.rect: shell.floatPanels
+        ? shell.centerRect(audioMod, audioPop.implicitWidth,
+                           audioPop.implicitHeight)
+        : Qt.rect(0, 0, audioMod.width, audioMod.height)
+      anchor.edges:   shell.floatPanels ? (Edges.Top | Edges.Left)
+                                          : Edges.Bottom
+      anchor.gravity: shell.floatPanels ? (Edges.Bottom | Edges.Right)
+                                          : Edges.Bottom
+
+      readonly property var source: Pipewire.defaultAudioSource
+      readonly property var srcAudio: source ? source.audio : null
+      readonly property var sources: {
+        const o = []
+        for (const n of Pipewire.nodes.values)
+          if (audioMod.mediaClass(n) === "Audio/Source") o.push(n)
+        return o
+      }
+
+      // Omarchy's outputVolumeName, thresholds and wording intact. It is the
+      // one place this shell is allowed to be whimsical, and dropping it would
+      // lose something people recognise.
+      function moodName(vol, muted) {
+        if (muted) return "muted"
+        const p = Math.round(vol * 100)
+        if (p <= 0) return "silent"
+        if (p >= 100) return "concert hall"
+        if (p >= 85) return "party mode"
+        if (p >= 70) return "cranked up"
+        if (p >= 50) return "steady groove"
+        if (p >= 30) return "easy listening"
+        if (p >= 15) return "murmur"
+        return "whisper"
+      }
+
+      // Everything the panel draws a level for has to be held open, or PipeWire
+      // never populates its volume.
+      PwObjectTracker {
+        objects: audioMod.sinks.concat(audioMod.streams)
+                              .concat(audioPop.sources)
+                              .concat(audioPop.source ? [audioPop.source] : [])
+      }
+
+      PwNodePeakMonitor {
+        id: micPeak
+        node: audioPop.source
+        enabled: audioPop.visible && !!audioPop.source
+      }
+
+      PanelFrame {}
+
+      ColumnLayout {
+        id: audioCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.topMargin: 20
+        anchors.leftMargin: 14
+        anchors.rightMargin: 14
+        spacing: 14
+
+        Item {
+          Layout.fillWidth: true
+          implicitHeight: audioHero.implicitHeight
+
+          PanelHero {
+            id: audioHero
+            anchors.left: parent.left
+            anchors.right: muteSwitch.left
+            anchors.rightMargin: 10
+            glyph: shell.volumeGlyph(audioMod.pa ? audioMod.pa.volume : 0, audioMod.muted)
+            title: "Audio"
+            status: audioPop.moodName(audioMod.pa ? audioMod.pa.volume : 0, audioMod.muted)
+            dimmed: audioMod.muted
+          }
+
+          ToggleSwitch {
+            id: muteSwitch
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            on: !audioMod.muted
+            onToggled: if (audioMod.pa) audioMod.pa.muted = !audioMod.pa.muted
+          }
+        }
+
+        PanelSeparator {}
+
+        // ---- output --------------------------------------------------------
+        RowLayout {
+          Layout.fillWidth: true
+          PanelSectionHeader { text: "Output" }
+          Text {
+            text: (audioMod.pa ? Math.round(audioMod.pa.volume * 100) : 0) + "%"
+            font.family: shell.fontFamily
+            font.pixelSize: shell.fontCaption
+            font.bold: true
+            color: Qt.darker(shell.foreground, 1.4)
+            renderType: Text.NativeRendering
+          }
+        }
+
+        Item {
+          Layout.fillWidth: true
+          implicitHeight: 22
+          opacity: audioMod.muted ? 0.5 : 1
+
+          PanelSlider {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            value: audioMod.pa ? audioMod.pa.volume : 0
+            onMoved: v => {
+              if (!audioMod.pa) return
+              audioMod.pa.volume = Math.round(v / 0.05) * 0.05   // Omarchy's step
+            }
+          }
+
+          MouseArea {          // right-click on the slider toggles mute
+            anchors.fill: parent
+            acceptedButtons: Qt.RightButton
+            onClicked: if (audioMod.pa) audioMod.pa.muted = !audioMod.pa.muted
+          }
+        }
+
+        Repeater {
+          model: audioMod.sinks
+          AudioDeviceRow {
+            required property var modelData
+            node: modelData
+            active: Pipewire.defaultAudioSink === modelData
+            onPicked: Pipewire.preferredDefaultAudioSink = modelData
+          }
+        }
+
+        // ---- input ---------------------------------------------------------
+        PanelSeparator { visible: !!audioPop.source }
+
+        RowLayout {
+          Layout.fillWidth: true
+          visible: !!audioPop.source
+          PanelSectionHeader { text: "Input" }
+          Text {
+            text: (audioPop.srcAudio ? Math.round(audioPop.srcAudio.volume * 100) : 0) + "%"
+            font.family: shell.fontFamily
+            font.pixelSize: shell.fontCaption
+            font.bold: true
+            color: Qt.darker(shell.foreground, 1.4)
+            renderType: Text.NativeRendering
+          }
+        }
+
+        ColumnLayout {
+          Layout.fillWidth: true
+          visible: !!audioPop.source
+          spacing: 4
+          opacity: audioPop.srcAudio && audioPop.srcAudio.muted ? 0.5 : 1
+
+          PanelSlider {
+            value: audioPop.srcAudio ? audioPop.srcAudio.volume : 0
+            onMoved: v => {
+              if (audioPop.srcAudio)
+                audioPop.srcAudio.volume = Math.round(v / 0.05) * 0.05
+            }
+          }
+
+          // Live peak meter, so you can see the mic is actually hearing you.
+          Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 5
+            radius: 2
+            color: shell.selection
+            Rectangle {
+              width: parent.width * Math.max(0, Math.min(1, micPeak.peak))
+              height: parent.height
+              radius: 2
+              color: shell.accent
+              Behavior on width { NumberAnimation { duration: 60 } }
+            }
+          }
+        }
+
+        Repeater {
+          model: audioPop.sources
+          AudioDeviceRow {
+            required property var modelData
+            node: modelData
+            input: true
+            active: Pipewire.defaultAudioSource === modelData
+            onPicked: Pipewire.preferredDefaultAudioSource = modelData
+          }
+        }
+
+        // ---- per-app streams ----------------------------------------------
+        PanelSeparator { visible: audioMod.streams.length > 0 }
+
+        PanelSectionHeader {
+          visible: audioMod.streams.length > 0
+          text: "Sources"
+        }
+
+        Repeater {
+          model: audioMod.streams
+
+          RowLayout {
+            required property var modelData
+            Layout.fillWidth: true
+            spacing: 8
+
+            Text {
+              Layout.preferredWidth: 22
+              horizontalAlignment: Text.AlignHCenter
+              text: modelData.audio && modelData.audio.muted ? "󰝟" : "󰕾"
+              opacity: modelData.audio && modelData.audio.muted ? 0.5 : 1
+              font.family: shell.fontFamily
+              font.pixelSize: shell.fontBody
+              color: shell.foreground
+              renderType: Text.NativeRendering
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: if (modelData.audio) modelData.audio.muted = !modelData.audio.muted
+              }
+            }
+
+            ColumnLayout {
+              Layout.fillWidth: true
+              spacing: 2
+
+              RowLayout {
+                Layout.fillWidth: true
+                Text {
+                  Layout.fillWidth: true
+                  text: modelData.description || modelData.name || ""
+                  elide: Text.ElideRight
+                  font.family: shell.fontFamily
+                  font.pixelSize: shell.fontBodySmall
+                  color: shell.foreground
+                  renderType: Text.NativeRendering
+                }
+                Text {
+                  text: (modelData.audio ? Math.round(modelData.audio.volume * 100) : 0) + "%"
+                  font.family: shell.fontFamily
+                  font.pixelSize: shell.fontCaption
+                  color: Qt.darker(shell.foreground, 1.4)
+                  renderType: Text.NativeRendering
+                }
+              }
+
+              // Omarchy allows boosting a single app past 100%, to 150%.
+              PanelSlider {
+                value: modelData.audio ? modelData.audio.volume / 1.5 : 0
+                onMoved: v => {
+                  if (modelData.audio)
+                    modelData.audio.volume = Math.round((v * 1.5) / 0.05) * 0.05
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Reading the backlight is free; writing it is not — /sys is root-owned and
+  // this user is not in the video group, so the slider needs brightnessctl,
+  // which talks to logind. Without it the panel says so instead of lying.
+  component Brightness: Text {
+    id: brightMod
+    visible: shell.backlight >= 0
+    Layout.preferredHeight: shell.barSize
+    Layout.leftMargin: shell.iconGap
+    Layout.rightMargin: shell.iconGap
+    text: "󰍹"
+    font.family: shell.fontFamily
+    font.pixelSize: shell.iconSize
+    color: shell.foreground
+    verticalAlignment: Text.AlignVCenter
+    renderType: Text.NativeRendering
+
+    MouseArea {
+      anchors.fill: parent
+      cursorShape: Qt.PointingHandCursor
+      onClicked: shell.togglePanel("brightness")
+    }
+
+    PopupWindow {
+      id: displayPop
+      visible: shell.openPanel === "brightness"
+      grabFocus: true                       // dismiss on any outside click
+      onClosed: shell.notePanelClosed()
+      color: "transparent"
+      implicitWidth: 380
+      implicitHeight: brightCol.implicitHeight + 34
+      anchor.item: brightMod
+      anchor.rect: shell.floatPanels
+        ? shell.centerRect(brightMod, displayPop.implicitWidth,
+                           displayPop.implicitHeight)
+        : Qt.rect(0, 0, brightMod.width, brightMod.height)
+      anchor.edges:   shell.floatPanels ? (Edges.Top | Edges.Left)
+                                          : Edges.Bottom
+      anchor.gravity: shell.floatPanels ? (Edges.Bottom | Edges.Right)
+                                          : Edges.Bottom
+
+      // Hyprland refuses a scale whose logical size is not a whole number of
+      // pixels ("Invalid scale passed to monitor"), so the ladder is filtered
+      // against this panel's real resolution rather than offered blindly.
+      // 2560x1600 keeps 1, 1.25, 1.33, 1.6, 1.67, 2 and 2.5; it drops 1.5 and
+      // 1.75, which would land on 1706.67 and 1462.86.
+      readonly property var scaleOptions: {
+        const w = shell.monWidth, h = shell.monHeight
+        if (!w || !h) return []
+        const out = []
+        for (const c of [1, 1.25, 4 / 3, 1.5, 1.6, 5 / 3, 1.75, 1.8, 2, 2.5]) {
+          const lw = w / c, lh = h / c
+          if (Math.abs(lw - Math.round(lw)) < 0.002 && Math.abs(lh - Math.round(lh)) < 0.002)
+            out.push(c)
+        }
+        return out
+      }
+
+      readonly property int kbdPct: shell.kbdBacklight
+
+      Process { id: setBright }
+      Process { id: setKbd }
+      Process { id: setScale }
+
+      PanelFrame {}
+
+      ColumnLayout {
+        id: brightCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.topMargin: 20
+        anchors.leftMargin: 14
+        anchors.rightMargin: 14
+        spacing: 14
+
+        Item {
+          Layout.fillWidth: true
+          implicitHeight: dispHero.implicitHeight
+
+          PanelHero {
+            id: dispHero
+            anchors.left: parent.left
+            anchors.right: dispPercent.left
+            anchors.rightMargin: 10
+            glyph: "󰍹"
+            title: "Display"
+            status: shell.monWidth
+              ? Math.round(shell.monWidth / shell.monScale) + "x"
+                + Math.round(shell.monHeight / shell.monScale) + " · " + shell.monScale + "x"
+              : "unknown"
+          }
+
+          Text {
+            id: dispPercent
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            text: shell.backlight >= 0 ? shell.backlight + "%" : "—"
+            font.family: shell.fontFamily
+            font.pixelSize: shell.fontTitle
+            font.bold: true
+            color: shell.foreground
+            renderType: Text.NativeRendering
+          }
+        }
+
+        PanelSeparator {}
+
+        RowLayout {
+          Layout.fillWidth: true
+          PanelSectionHeader { text: "Brightness" }
+        }
+
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: 8
+          opacity: shell.haveBrightnessctl ? 1 : 0.4
+
+          Text {
+            text: "󰃠"
+            font.family: shell.fontFamily
+            font.pixelSize: shell.fontBody
+            color: Qt.darker(shell.foreground, 1.4)
+            renderType: Text.NativeRendering
+          }
+          PanelSlider {
+            enabled: shell.haveBrightnessctl
+            value: shell.backlight / 100
+            onMoved: v => {
+              const pct = Math.max(5, Math.round(v * 100))
+              shell.backlight = pct
+              setBright.command = ["brightnessctl", "set", pct + "%"]
+              setBright.running = true
+            }
+          }
+        }
+
+        PanelEmpty {
+          visible: !shell.haveBrightnessctl
+          text: "Read-only: install brightnessctl to change it."
+        }
+
+        RowLayout {
+          Layout.fillWidth: true
+          visible: shell.kbdBacklight >= 0
+          spacing: 8
+
+          Text {
+            text: "󰌌"
+            font.family: shell.fontFamily
+            font.pixelSize: shell.fontBody
+            color: Qt.darker(shell.foreground, 1.4)
+            renderType: Text.NativeRendering
+          }
+          PanelSlider {
+            value: shell.kbdBacklight / 100
+            onMoved: v => {
+              const pct = Math.round(v * 100)
+              shell.kbdBacklight = pct
+              setKbd.command = ["brightnessctl", "-d", "spi::kbd_backlight",
+                                "-c", "leds", "set", pct + "%"]
+              setKbd.running = true
+            }
+          }
+          Text {
+            text: shell.kbdBacklight + "%"
+            font.family: shell.fontFamily
+            font.pixelSize: shell.fontCaption
+            color: Qt.darker(shell.foreground, 1.4)
+            renderType: Text.NativeRendering
+          }
+        }
+
+        PanelSeparator {}
+
+        GridLayout {
+          Layout.fillWidth: true
+          columns: 2
+          columnSpacing: 20
+          rowSpacing: 3
+
+          PanelStat { key: "Monitor";    value: shell.monName || "—" }
+          PanelStat {
+            key: "Resolution"
+            value: shell.monWidth ? shell.monWidth + "x" + shell.monHeight : "—"
+          }
+        }
+
+        PanelSectionHeader { text: "Scale" }
+
+        Flow {
+          Layout.fillWidth: true
+          spacing: 5
+
+          Repeater {
+            model: displayPop.scaleOptions
+
+            PanelChip {
+              required property real modelData
+              text: (Math.round(modelData * 100) / 100) + "x"
+              active: Math.abs(shell.monScale - modelData) < 0.01
+              onClicked: {
+                // The label is rounded for reading; the command is not.
+                // Hyprland snaps scale to 1/120, and 1.33 would resolve to a
+                // fractional 1924.8px logical width and be rejected, while
+                // 1.333333 resolves to exactly 1920.
+                const exact = modelData.toFixed(6)
+                const mon = shell.monName
+                if (!mon) return
+                setScale.command = ["sh", "-c",
+                  "hyprctl keyword monitor " + mon + ",preferred,auto," + exact
+                  + " && echo 'hl.monitor({ output = \"" + mon + "\", mode = \"preferred\", position = \"auto\", scale = " + exact
+                  + " })' > ~/.config/hypr/monitors.lua"]
+                setScale.running = true
+                shell.monScale = modelData
+              }
+            }
+          }
+        }
+
+        PanelEmpty {
+          text: "Scales landing on a fractional pixel size are not offered."
+        }
+      }
+    }
+  }
+
+  // Omarchy's batteryIcon: index = floor(percentage * 10) clamped 0-9, against
+  // a separate charging ladder. UPower's percentage is 0.0-1.0 here, which is
+  // what makes the *10 land on 0-9 instead of saturating at 9.
+  //
+  // Right click reveals the number (Omarchy: "right = toggle percentage").
+  // `state` is taken by Item, hence battState.
+  component Power: Text {
+    id: powerMod
+    readonly property var  dev: UPower.displayDevice
+    readonly property bool present: dev ? dev.isPresent : false
+    readonly property real pct: present ? dev.percentage : 0
+    readonly property int  battState: present ? dev.state : UPowerDeviceState.Unknown
+    readonly property bool charging: battState === UPowerDeviceState.Charging
+                                     || battState === UPowerDeviceState.PendingCharge
+    readonly property bool low: present && !charging && pct <= 0.2
+    readonly property var idleLadder: ["󰁺","󰁻","󰁼","󰁽","󰁾","󰁿","󰂀","󰂁","󰂂","󰁹"]
+    readonly property var chargeLadder: ["󰢜","󰂆","󰂇","󰂈","󰢝","󰂉","󰢞","󰂊","󰂋","󰂅"]
+    property bool showPercent: false
+
+    function hhmm(seconds) {
+      if (!seconds || seconds <= 0) return "—"
+      const h = Math.floor(seconds / 3600)
+      const m = Math.floor((seconds % 3600) / 60)
+      return h > 0 ? h + "h " + m + "m" : m + "m"
+    }
+
+    visible: present
+    Layout.preferredHeight: shell.barSize
+    Layout.leftMargin: shell.iconGap
+    Layout.rightMargin: shell.iconGap
+    text: {
+      const g = battState === UPowerDeviceState.FullyCharged
+        ? "󰂅"
+        : (charging ? chargeLadder : idleLadder)[Math.max(0, Math.min(9, Math.floor(pct * 10)))]
+      return showPercent ? g + " " + Math.round(pct * 100) + "%" : g
+    }
+    // The one place hue is earned: a low battery has to read instantly.
+    color: low ? shell.urgent : shell.foreground
+    font.family: shell.fontFamily
+    font.pixelSize: shell.iconSize
+    verticalAlignment: Text.AlignVCenter
+    renderType: Text.NativeRendering
+
+    MouseArea {
+      anchors.fill: parent
+      acceptedButtons: Qt.LeftButton | Qt.RightButton
+      cursorShape: Qt.PointingHandCursor
+      onClicked: mouse => {
+        if (mouse.button === Qt.RightButton) powerMod.showPercent = !powerMod.showPercent
+        else shell.togglePanel("power")
+      }
+    }
+
+    PopupWindow {
+      id: powerPop
+      visible: shell.openPanel === "power"
+      grabFocus: true                       // dismiss on any outside click
+      onClosed: shell.notePanelClosed()
+      color: "transparent"
+      implicitWidth: 380
+      implicitHeight: powerCol.implicitHeight + 34
+      anchor.item: powerMod
+      anchor.rect: shell.floatPanels
+        ? shell.centerRect(powerMod, powerPop.implicitWidth,
+                           powerPop.implicitHeight)
+        : Qt.rect(0, 0, powerMod.width, powerMod.height)
+      anchor.edges:   shell.floatPanels ? (Edges.Top | Edges.Left)
+                                          : Edges.Bottom
+      anchor.gravity: shell.floatPanels ? (Edges.Bottom | Edges.Right)
+                                          : Edges.Bottom
+
+      readonly property var dev: powerMod.dev
+
+      PanelFrame {}
+
+      ColumnLayout {
+        id: powerCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.topMargin: 20
+        anchors.leftMargin: 14
+        anchors.rightMargin: 14
+        spacing: 14
+
+        // Hero: glyph, "Battery" over a caps status, and the percentage large
+        // and bold on the right, as Omarchy's heroPercent.
+        Item {
+          Layout.fillWidth: true
+          implicitHeight: powerHero.implicitHeight
+
+          PanelHero {
+            id: powerHero
+            anchors.left: parent.left
+            anchors.right: heroPercent.left
+            anchors.rightMargin: 10
+            glyph: powerMod.text.split(" ")[0]
+            title: "Battery"
+            status: powerMod.charging ? "charging"
+                  : powerMod.battState === UPowerDeviceState.FullyCharged ? "full"
+                  : powerMod.low ? "running low" : "on battery"
+            dimmed: false
+          }
+
+          Text {
+            id: heroPercent
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            text: powerMod.present ? Math.round(powerMod.pct * 100) + "%" : "—"
+            font.family: shell.fontFamily
+            font.pixelSize: shell.fontTitle
+            font.bold: true
+            color: powerMod.low ? shell.urgent : shell.foreground
+            renderType: Text.NativeRendering
+          }
+        }
+
+        // 8px track at 12% foreground, fill pulsing while charging.
+        Rectangle {
+          Layout.fillWidth: true
+          implicitHeight: 8
+          radius: 4
+          color: Qt.rgba(shell.foreground.r, shell.foreground.g, shell.foreground.b, 0.12)
+
+          Rectangle {
+            width: parent.width * Math.max(0, Math.min(1, powerMod.pct))
+            height: parent.height
+            radius: 4
+            color: powerMod.low ? shell.urgent : shell.foreground
+            Behavior on width { NumberAnimation { duration: 240; easing.type: Easing.OutQuint } }
+
+            SequentialAnimation on opacity {
+              running: powerMod.charging
+              loops: Animation.Infinite
+              NumberAnimation { to: 0.55; duration: 900; easing.type: Easing.InOutQuad }
+              NumberAnimation { to: 1.0;  duration: 900; easing.type: Easing.InOutQuad }
+            }
+            onOpacityChanged: if (!powerMod.charging && opacity !== 1) opacity = 1
+          }
+        }
+
+        GridLayout {
+          Layout.fillWidth: true
+          columns: 2
+          columnSpacing: 20
+          rowSpacing: 3
+
+          PanelStat {
+            key: "Battery size"
+            value: powerPop.dev && powerPop.dev.energyCapacity > 0
+              ? powerPop.dev.energyCapacity.toFixed(1) + " Wh" : "—"
+          }
+          PanelStat {
+            key: powerMod.charging ? "Time to full" : "Time left"
+            value: powerMod.hhmm(powerMod.charging
+              ? (powerPop.dev ? powerPop.dev.timeToFull : 0)
+              : (powerPop.dev ? powerPop.dev.timeToEmpty : 0))
+          }
+          PanelStat {
+            key: "Battery state"
+            value: powerMod.battState === UPowerDeviceState.Charging ? "Charging"
+                 : powerMod.battState === UPowerDeviceState.Discharging ? "Discharging"
+                 : powerMod.battState === UPowerDeviceState.FullyCharged ? "Full"
+                 : powerMod.battState === UPowerDeviceState.Empty ? "Empty" : "—"
+          }
+          PanelStat {
+            key: "Draw"
+            value: powerPop.dev ? powerPop.dev.changeRate.toFixed(1) + " W" : "—"
+          }
+          PanelStat {
+            key: "Health"
+            value: powerPop.dev && powerPop.dev.healthSupported
+              ? Math.round(powerPop.dev.healthPercentage) + "%" : "—"
+          }
+          PanelStat {
+            key: "Charge cycles"
+            value: "—"          // UPower exposes this only on some firmware
+          }
+        }
+
+        PanelSeparator {}
+
+        PanelSectionHeader { text: "Power profile" }
+
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: 6
+
+          // Glyph names verified against the font's post table: md-leaf,
+          // md-scale_balance, md-speedometer. Picking F0xxx codepoints by eye
+          // is how the launcher ended up with a letter E in a box.
+          ProfilePill {
+            Layout.fillWidth: true
+            glyph: "󰌪"; label: "Saver"
+            active: PowerProfiles.profile === PowerProfile.PowerSaver
+            onPicked: PowerProfiles.profile = PowerProfile.PowerSaver
+          }
+          ProfilePill {
+            Layout.fillWidth: true
+            glyph: "󰗑"; label: "Balanced"
+            active: PowerProfiles.profile === PowerProfile.Balanced
+            onPicked: PowerProfiles.profile = PowerProfile.Balanced
+          }
+          ProfilePill {
+            Layout.fillWidth: true
+            visible: PowerProfiles.hasPerformanceProfile
+            glyph: "󰓅"; label: "Performance"
+            active: PowerProfiles.profile === PowerProfile.Performance
+            onPicked: PowerProfiles.profile = PowerProfile.Performance
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,138 @@
+# Solitude notifications.
+#
+# A notification is the same species of surface as one of the bar's dropdown
+# panels, so it is built from the same tokens: 380 wide, radius 10, the
+# #101315 island fill at 96%, a 2px stroke, 14px gutters. Every number below
+# traces back to bar.qml or hyprland.conf; none of them are new.
+#
+# Dunst reads /etc/dunst/dunstrc first and this file on top, so what is here is
+# only what Solitude changes. Reload without restarting:  dunstctl reload
+
+[global]
+    # The bar is drawn on every screen, so notifications follow the pointer
+    # rather than pinning to output 0.
+    follow = mouse
+
+    # --------------------------------------------------------- geometry
+    # 380 is the dropdown panels' implicitWidth — audio, network, bluetooth,
+    # brightness and power are all this wide. A notification is the same kind
+    # of slab arriving on its own, so it takes the same measure.
+    width  = 380
+    height = (0, 300)
+
+    origin = top-right
+    # gaps_out, on both axes: the notification's top-right corner lands exactly
+    # on a tiled window's, so it reads as one more window in the layout rather
+    # than as chrome hung off the bar.
+    #
+    # The y is 10 and not 36. Dunst is a layer surface and so is the bar, which
+    # reserves a 26px exclusive zone at the top; the compositor has already
+    # pushed this below the strip before the offset applies. Counting the 26
+    # here as well is what put the stack 26px too low.
+    offset = (10, 10)
+
+    # 0 = take it from the output. The session runs `monitor , preferred, auto,
+    # 1.6`, so every size in this file is authored at 1x like the rest of the
+    # theme and lands scaled.
+    scale = 0
+
+    notification_limit = 5
+
+    # gaps_in from hyprland.conf. Above 0 dunst frames and rounds each
+    # notification separately instead of merging the stack into one column,
+    # which is the whole point — they should read as tiled slabs, not a list.
+    gap_size = 5
+    separator_height = 0
+
+    corner_radius = 10          # islandRadius, not the window's 6 — same
+    corners = all               # reasoning as the bar: a small slab needs more curve
+
+    # Hyprland's border_size. The bar keeps its stroke at a fractional 1.5
+    # because 2 reads heavy across a 20px slab; at panel scale it does not, and
+    # an int is all dunst can take anyway.
+    frame_width = 2
+
+    padding            = 14     # panel gutters
+    horizontal_padding = 14
+    text_icon_padding  = 10     # the launcher row's icon->label spacing
+
+    # Alpha lives in the per-urgency colours below, where it can differ.
+    transparency = 0
+
+    # ------------------------------------------------------------ text
+    font        = JetBrainsMono Nerd Font 9
+    line_height = 0
+    markup      = full
+
+    # Bold summary over plain body: PanelTitle over PanelLabel, the same two
+    # lines every panel heading uses. The app name is deliberately absent —
+    # the icon already says who sent it.
+    format = "<b>%s</b>\n%b"
+
+    alignment          = left
+    vertical_alignment = center
+    word_wrap          = yes    # wrap inside the 380 box rather than ellipsize
+    ellipsize          = end
+    show_age_threshold = 60
+
+    # ----------------------------------------------------------- icons
+    # 22px is the launcher's fixed icon slot. Vendor colour is the one thing
+    # this theme cannot repaint — the launcher desaturates its icons through a
+    # MultiEffect layer and dunst has no equivalent, so the lever left is size.
+    icon_position      = left
+    min_icon_size      = 22
+    max_icon_size      = 22
+    icon_corner_radius = 5      # the launcher row's radius
+    icon_corners       = all
+    enable_recursive_icon_lookup = true
+    # Yaru-sage-dark is what hyprland.conf hands GTK, but it is not installed
+    # here; Adwaita is. Put Yaru first once it is.
+    icon_theme = "Adwaita"
+
+    # ---------------------------------------------------- progress bar
+    # Same trough as PanelSlider and the OSD HUD: 4px tall, radius 2,
+    # `selection` behind and `foreground` in front. 352 = 380 - 2*14.
+    progress_bar               = true
+    progress_bar_height        = 4
+    progress_bar_frame_width   = 0
+    progress_bar_corner_radius = 2
+    progress_bar_corners       = all
+    progress_bar_min_width     = 352
+    progress_bar_max_width     = 352
+
+# Only `urgent` carries hue. Low and normal separate on surface depth and on
+# stroke weight instead, which is the same trick the bar uses to stay grey
+# until the battery is low.
+
+[urgency_low]
+    # dark_background, the secondary surface for things that sit behind the
+    # base, with `accent` text and a `muted` stroke. Quiet by construction.
+    background   = "#0c0e10f5"
+    foreground   = "#798186"
+    frame_color  = "#4b4e55"
+    highlight    = "#798186"
+    timeout      = 5
+    default_icon = dialog-information
+
+[urgency_normal]
+    # The island fill at islandAlpha, stroked in `accent` at the gradient's
+    # own ee alpha. Qt has no gradient border and neither does dunst; the bar
+    # fakes one with two rectangles, dunst cannot, so this takes the gradient's
+    # start colour flat.
+    background   = "#101315f5"
+    foreground   = "#cacccc"
+    frame_color  = "#798186ee"
+    highlight    = "#cacccc"
+    timeout      = 8
+    default_icon = dialog-information
+
+[urgency_critical]
+    # Same slab, same text — only the stroke changes. A warm frame against a
+    # desk of grey chrome is legible from the corner of the eye, and it is the
+    # one place in the theme where colour is earned.
+    background   = "#101315f5"
+    foreground   = "#cacccc"
+    frame_color  = "#de6145"
+    highlight    = "#de6145"
+    timeout      = 0
+    default_icon = dialog-warning

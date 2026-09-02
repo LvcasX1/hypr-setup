@@ -1,0 +1,80 @@
+# Solitude - self-contained Alacritty config.
+#
+# Omarchy ships this same file with a `general.import` pointing at its live
+# theme state; the Solitude colors are inlined at the bottom instead so this
+# stands alone. Everything between here and [colors.primary] is verbatim.
+
+[env]
+TERM = "xterm-256color"
+
+[terminal]
+osc52 = "CopyPaste"
+
+[font]
+normal = { family = "JetBrainsMono Nerd Font", style = "Regular" }
+bold = { family = "JetBrainsMono Nerd Font", style = "Bold" }
+italic = { family = "JetBrainsMono Nerd Font", style = "Italic" }
+size = 9
+
+[window]
+padding.x = 14
+padding.y = 14
+decorations = "None"
+
+[keyboard]
+bindings = [
+{ key = "Insert", mods = "Shift", action = "Paste" },
+{ key = "Insert", mods = "Control", action = "Copy" },
+# Send Shift+Return as CSI-u so TUIs can distinguish it from Return without treating it as Alt+Return.
+{ key = "Return", mods = "Shift", chars = "\u001B[13;2u" },
+# Legacy encoding sends Alt+Shift+Return the same as Alt+Return; send CSI-u so tmux can match M-S-Enter.
+{ key = "Return", mods = "Alt|Shift", chars = "\u001B[13;4u" }
+]
+
+[colors.primary]
+background = "#101315"
+foreground = "#cacccc"
+
+[colors.cursor]
+text = "#101315"
+cursor = "#a5aeb4"
+
+[colors.vi_mode_cursor]
+text = "#101315"
+cursor = "#a5aeb4"
+
+[colors.search.matches]
+foreground = "#101315"
+background = "#d9dbdc"
+
+[colors.search.focused_match]
+foreground = "#101315"
+background = "#565d60"
+
+[colors.footer_bar]
+foreground = "#101315"
+background = "#cacccc"
+
+[colors.selection]
+text = "#a5aeb4"
+background = "#343d41"
+
+[colors.normal]
+black = "#101315"
+red = "#565d60"
+green = "#9fa5a9"
+yellow = "#d9dbdc"
+blue = "#798186"
+magenta = "#aeaeae"
+cyan = "#707070"
+white = "#cacccc"
+
+[colors.bright]
+black = "#4b4e55"
+red = "#de6145"
+green = "#343d41"
+yellow = "#c9c2b4"
+blue = "#5d6367"
+magenta = "#9a9a9a"
+cyan = "#707070"
+white = "#a5aeb4"

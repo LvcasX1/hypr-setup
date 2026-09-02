@@ -1,0 +1,29 @@
+# libinput local overrides. Installed to /etc/libinput/local-overrides.quirks by
+# steps/60-hardware.sh — libinput reads quirks from /etc and /usr/share, never
+# from $HOME, so this one cannot be a manifest symlink.
+#
+# Why this exists: "disable while typing" (dwt) only engages when libinput can
+# pair the touchpad with a keyboard it considers INTERNAL. libinput decides that
+# from its quirks, not from udev — there is no ID_INPUT_KEYBOARD_INTEGRATION
+# property, only the AttrKeyboardIntegration quirk below.
+#
+# /usr/share/libinput/10-generic-keyboard.quirks tags ps2 keyboards internal and
+# bluetooth ones external. It says nothing about spi.
+#
+# /usr/share/libinput/50-system-apple.quirks does carry an
+# [Apple Internal Keyboard (SPI)] section, but it matches on
+# MatchVendor=0x05AC. The applespi keyboard on 2016-2019 MacBooks reports
+# vendor/product 0000:0000 (its device group is 1c/0/0:applespi), so that
+# section never applies to it and there is nothing to match on but bus and name.
+# Checked against libinput 1.31.3 with:
+#   grep -A4 'Apple Internal Keyboard (SPI)' /usr/share/libinput/50-system-apple.quirks
+#   grep -B1 -A1 'Apple SPI Keyboard' /proc/bus/input/devices   -> Vendor=0000
+#
+# Without the tag below libinput finds no internal keyboard to pair, and dwt
+# stays silently inert no matter what Hyprland sets
+# input:touchpad:disable_while_typing to.
+[Apple Laptop Keyboard (SPI) applespi driver]
+MatchUdevType=keyboard
+MatchBus=spi
+MatchName=Apple SPI Keyboard
+AttrKeyboardIntegration=internal

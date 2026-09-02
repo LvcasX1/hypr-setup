@@ -1,0 +1,121 @@
+# Official-repo packages, one per line. Comments and blank lines ignored.
+#
+# Installed with `pacman -S --needed`, so anything a minimal install already
+# put down is a no-op. Grouped by what it is for, because that is the only way
+# a list this long stays reviewable.
+
+# ---------------------------------------------------------------- base system
+# A minimal install has most of these; listed so a rebuild is reproducible.
+base
+linux
+linux-firmware
+linux-headers
+mkinitcpio
+efibootmgr
+intel-ucode
+sudo
+openssh
+wget
+git
+nano
+vim
+
+# --------------------------------------------------------------- build tools
+# Needed to build AUR packages and to compile treesitter parsers.
+gcc
+make
+clang
+cmake
+patch
+pkgconf
+fakeroot
+debugedit
+
+# ------------------------------------------------------------------ hyprland
+hyprland
+hyprpaper
+hypridle
+hyprlock
+quickshell
+uwsm
+xdg-desktop-portal-hyprland
+xdg-utils
+polkit-kde-agent
+qt5-wayland
+qt6-wayland
+qt6-tools
+wl-clipboard
+grim
+slurp
+brightnessctl
+
+# ----------------------------------------------------------------- login (sddm)
+# weston is not optional: the greeter is configured DisplayServer=wayland and
+# weston is the compositor it runs under. Without it SDDM falls back to X11.
+sddm
+weston
+
+# --------------------------------------------------------------------- audio
+pipewire
+pipewire-alsa
+pipewire-jack
+pipewire-pulse
+wireplumber
+gst-plugin-pipewire
+libpulse
+alsa-utils
+
+# ----------------------------------------------------------- network, bluetooth
+networkmanager
+iwd
+bluez
+bluez-utils
+
+# ------------------------------------------------------------------ graphics
+intel-media-driver
+libva-intel-driver
+vulkan-intel
+vulkan-nouveau
+vulkan-radeon
+xf86-video-amdgpu
+xf86-video-ati
+xf86-video-nouveau
+
+# ------------------------------------------------------------ terminal, shell
+alacritty
+kitty
+tmux
+zsh
+zsh-syntax-highlighting
+eza
+fd
+ripgrep
+htop
+yazi
+
+# ------------------------------------------------------------------ editor, dev
+# ripgrep and fd (above) back Neovim's pickers; go/nodejs/npm/ruby are the
+# toolchains Mason drives. See scripts/nvim-deps.sh for what each unblocks.
+neovim
+go
+nodejs
+npm
+ruby
+gopls
+bun
+github-cli
+lazygit
+unzip
+
+# --------------------------------------------------------------------- fonts
+ttf-jetbrains-mono-nerd
+
+# ------------------------------------------------------- notifications, apps
+dunst
+telegram-desktop
+dolphin
+
+# ------------------------------------------------------------ power, hardware
+power-profiles-daemon
+smartmontools
+zram-generator

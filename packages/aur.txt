@@ -1,0 +1,8 @@
+# AUR packages, one per line. Installed with yay.
+#
+# yay itself is not here — it cannot install itself. 10-packages.sh builds it
+# from the AUR with makepkg first, which is why base-devel's pieces (gcc, make,
+# fakeroot, patch, pkgconf, debugedit) are in pacman.txt.
+
+zen-browser-bin
+librepods

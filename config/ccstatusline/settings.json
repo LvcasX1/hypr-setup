@@ -1,0 +1,103 @@
+{
+  "version": 3,
+  "lines": [
+    [
+      {
+        "id": "11",
+        "type": "git-root-dir",
+        "color": "brightWhite"
+      },
+      {
+        "id": "2",
+        "type": "separator"
+      },
+      {
+        "id": "5",
+        "type": "git-branch",
+        "color": "brightYellow"
+      },
+      {
+        "id": "4",
+        "type": "separator"
+      },
+      {
+        "id": "7",
+        "type": "git-insertions",
+        "color": "brightGreen"
+      },
+      {
+        "id": "10",
+        "type": "custom-text",
+        "customText": " "
+      },
+      {
+        "id": "9",
+        "type": "git-deletions",
+        "color": "hex:f7768e"
+      },
+      {
+        "id": "6",
+        "type": "separator"
+      },
+      {
+        "id": "15",
+        "type": "custom-text",
+        "customText": "Current Ctx: "
+      },
+      {
+        "id": "3",
+        "type": "context-length",
+        "color": "brightCyan",
+        "rawValue": true
+      },
+      {
+        "id": "13",
+        "type": "separator"
+      },
+      {
+        "id": "16",
+        "type": "custom-text",
+        "customText": "Remaining Ctx: "
+      },
+      {
+        "id": "12",
+        "type": "context-percentage",
+        "color": "brightGreen",
+        "rawValue": true,
+        "metadata": {
+          "inverse": "true"
+        }
+      },
+      {
+        "id": "14",
+        "type": "separator"
+      },
+      {
+        "id": "1",
+        "type": "model",
+        "color": "cyan",
+        "rawValue": true
+      }
+    ],
+    [],
+    []
+  ],
+  "flexMode": "full-minus-40",
+  "compactThreshold": 60,
+  "colorLevel": 3,
+  "inheritSeparatorColors": false,
+  "globalBold": false,
+  "powerline": {
+    "enabled": false,
+    "theme": "custom",
+    "separators": [
+      " | "
+    ],
+    "separatorInvertBackground": [
+      false
+    ],
+    "startCaps": [],
+    "endCaps": [],
+    "autoAlign": false
+  }
+}

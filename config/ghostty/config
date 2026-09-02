@@ -1,0 +1,53 @@
+# ~/.config/ghostty/config — ported from ~/.wezterm.lua
+
+# Theme — TokyoNight (bg #1a1b26 / fg #c0caf5, exact match to wezterm "Tokyo Night")
+theme = TokyoNight
+
+# Font
+font-family = "Hack Nerd Font Mono"
+font-size = 14
+
+# Window background: opacity 0.86 + blur 50 (was window_background_opacity / macos_window_background_blur)
+background-opacity = 0.6
+background-blur = 50
+
+# Decorations: wezterm window_decorations = "RESIZE" -> hidden titlebar, still resizable
+# NOTE: "hidden" disables native macOS tabs, so new_tab falls back to a new window.
+# No titlebar + working tabs is not possible on macOS.
+macos-titlebar-style = hidden
+
+# Dim inactive split (wezterm inactive_pane_hsb brightness 0.7)
+unfocused-split-opacity = 0.7
+
+# --- Keybinds (ported from config.keys) ---
+
+# Tabs vs windows
+keybind = cmd+t=new_tab
+keybind = cmd+n=new_window
+
+# Splits
+keybind = cmd+d=new_split:right
+keybind = cmd+shift+d=new_split:down
+
+# Move between splits (was ActivatePaneDirection Prev/Next)
+keybind = cmd+alt+e=goto_split:previous
+keybind = cmd+alt+r=goto_split:next
+
+# Clear scrollback + viewport
+keybind = cmd+k=clear_screen
+
+# Shift+Enter -> ESC + CR
+keybind = shift+enter=text:\x1b\r
+
+# Shell line-edit shortcuts (SendKey equivalents)
+keybind = cmd+h=text:\x1bb
+keybind = cmd+l=text:\x1bf
+keybind = cmd+y=text:\x01
+keybind = cmd+o=text:\x05
+keybind = cmd+backspace=text:\x15
+
+# NOTE: no ghostty equivalent for wezterm workspaces (cmd+s launcher, cmd+alt+[/],
+# cmd+shift+n new-workspace prompt), custom tab titles, or the right-status bar.
+# Closest tab nav below if wanted:
+# keybind = cmd+alt+[=previous_tab
+# keybind = cmd+alt+]=next_tab

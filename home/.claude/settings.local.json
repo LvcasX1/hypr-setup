@@ -1,0 +1,31 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(chmod:*)",
+      "Bash(/Users/lvcasx1/.claude/statusline.sh)",
+      "Bash(xxd)",
+      "Bash(curl:*)",
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:raw.githubusercontent.com)",
+      "WebFetch(domain:api.github.com)",
+      "Bash(python3 -c \"import sys,json; [print\\(x[''''name'''']\\) for x in json.load\\(sys.stdin\\)]\")",
+      "Bash(python3:*)",
+      "WebFetch(domain:scottspence.com)",
+      "Read(//usr/local/opt/**)",
+      "Read(//opt/homebrew/Cellar/python@3.13/3.13.12_1/**)",
+      "Bash(/usr/bin/time zsh *)",
+      "Bash(zsh -i -c 'zmodload zsh/zprof; source ~/.zshrc; zprof | head -25')",
+      "Bash(zsh -n ~/.zshrc)",
+      "Bash(zsh -i -c 'zmodload zsh/zprof; source ~/.zshrc; zprof | head -10')",
+      "Bash(zsh -i -c 'type nvm node npm; nvm --version')",
+      "Bash(brew --prefix openssl@1.1)",
+      "Read(//opt/homebrew/Cellar/openssl@1.1/1.1.1w/**)",
+      "Read(//Users/lvcasx1/**)",
+      "Bash(zsh -i -c 'zmodload zsh/zprof; source ~/.zshrc; zprof')",
+      "Bash(starship --version)",
+      "Bash(brew install *)",
+      "Bash(brew uninstall *)",
+      "WebFetch(domain:docs.vapi.ai)"
+    ]
+  }
+}

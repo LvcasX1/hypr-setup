@@ -1,0 +1,36 @@
+[
+  {
+    "context": "Editor && VimControl && !VimWaiting && !menu",
+    "bindings": {
+      "space space": "file_finder::Toggle",
+      "; r": "pane::DeploySearch",
+      "s v": "pane::SplitRight",
+      "s s": "pane::SplitDown",
+      "cmd-i": "assistant::InlineAssist"
+    }
+  },
+  {
+    "context": "VimControl",
+    "bindings": {
+      "-": "pane::RevealInProjectPanel"
+    }
+  },
+  {
+    "context": "Editor && vim_mode == normal && !VimWaiting && !menu",
+    "bindings": {
+      // put key-bindings here if you want them to work only in normal mode
+    }
+  },
+  {
+    "context": "Editor && vim_mode == visual && !VimWaiting && !menu",
+    "bindings": {
+      // visual, visual line & visual block modes
+    }
+  },
+  {
+    "context": "Editor && vim_mode == insert && !menu",
+    "bindings": {
+      // put key-bindings here if you want them to work in insert mode
+    }
+  }
+]

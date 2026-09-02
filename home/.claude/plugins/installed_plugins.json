@@ -1,0 +1,213 @@
+{
+  "version": 2,
+  "plugins": {
+    "swift-lsp@claude-plugins-official": [
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/claude-plugins-official/swift-lsp/1.0.0",
+        "version": "1.0.0",
+        "installedAt": "2026-01-12T15:17:16.644Z",
+        "lastUpdated": "2026-01-12T15:17:16.644Z"
+      }
+    ],
+    "gopls-lsp@claude-plugins-official": [
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/claude-plugins-official/gopls-lsp/1.0.0",
+        "version": "1.0.0",
+        "installedAt": "2026-01-21T15:34:48.107Z",
+        "lastUpdated": "2026-01-21T15:34:48.107Z",
+        "gitCommitSha": "e30768372b4150ca1bc0839d93283e8edc30d60d"
+      }
+    ],
+    "playwright@claude-plugins-official": [
+      {
+        "scope": "project",
+        "projectPath": "/Users/lvcasx1/Work/cobraya/ekans",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/claude-plugins-official/playwright/unknown",
+        "version": "unknown",
+        "installedAt": "2026-01-27T22:49:40.438Z",
+        "lastUpdated": "2026-04-27T19:36:37.456Z",
+        "gitCommitSha": "e30768372b4150ca1bc0839d93283e8edc30d60d"
+      }
+    ],
+    "superpowers@claude-plugins-official": [
+      {
+        "scope": "project",
+        "projectPath": "/Users/lvcasx1/Work/lemontech/axiom/axiom-origin",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/claude-plugins-official/superpowers/6.2.0",
+        "version": "6.2.0",
+        "installedAt": "2026-03-04T15:09:15.019Z",
+        "lastUpdated": "2026-08-04T15:16:27.909Z",
+        "gitCommitSha": "e4a2375cb705ca5800f0833528ce36a3faf9017a"
+      },
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/claude-plugins-official/superpowers/6.3.0",
+        "version": "6.3.0",
+        "installedAt": "2026-03-19T19:12:36.890Z",
+        "lastUpdated": "2026-08-16T21:28:04.933Z",
+        "gitCommitSha": "eccd45305a06aacccbd1d96f384b30e626a25ca0"
+      }
+    ],
+    "context7@claude-plugins-official": [
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/claude-plugins-official/context7/unknown",
+        "version": "unknown",
+        "installedAt": "2026-03-19T19:12:49.797Z",
+        "lastUpdated": "2026-08-18T23:31:30.371Z",
+        "gitCommitSha": "d53f6ca4cdb000c671dfdc1c181b021e97c25505"
+      }
+    ],
+    "typescript-lsp@claude-plugins-official": [
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/claude-plugins-official/typescript-lsp/1.0.0",
+        "version": "1.0.0",
+        "installedAt": "2026-03-19T19:13:08.348Z",
+        "lastUpdated": "2026-03-19T19:13:08.348Z",
+        "gitCommitSha": "d53f6ca4cdb000c671dfdc1c181b021e97c25505"
+      }
+    ],
+    "ruby-lsp@claude-plugins-official": [
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/claude-plugins-official/ruby-lsp/1.0.0",
+        "version": "1.0.0",
+        "installedAt": "2026-03-19T19:13:27.141Z",
+        "lastUpdated": "2026-03-19T19:13:27.141Z",
+        "gitCommitSha": "d53f6ca4cdb000c671dfdc1c181b021e97c25505"
+      }
+    ],
+    "lua-lsp@claude-plugins-official": [
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/claude-plugins-official/lua-lsp/1.0.0",
+        "version": "1.0.0",
+        "installedAt": "2026-03-19T20:21:13.162Z",
+        "lastUpdated": "2026-03-19T20:21:13.162Z",
+        "gitCommitSha": "d53f6ca4cdb000c671dfdc1c181b021e97c25505"
+      }
+    ],
+    "claude-session-driver@superpowers-marketplace": [
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/superpowers-marketplace/claude-session-driver/1.0.1",
+        "version": "1.0.1",
+        "installedAt": "2026-03-19T20:21:54.261Z",
+        "lastUpdated": "2026-03-19T20:21:54.261Z",
+        "gitCommitSha": "c60d2bda21ff0786e3044506b13d2d307676c1ef"
+      }
+    ],
+    "double-shot-latte@superpowers-marketplace": [
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/superpowers-marketplace/double-shot-latte/1.2.0",
+        "version": "1.2.0",
+        "installedAt": "2026-03-19T20:21:55.343Z",
+        "lastUpdated": "2026-03-19T20:21:55.343Z",
+        "gitCommitSha": "dfe756798327554783e77758d9d50d44b4308bbf"
+      }
+    ],
+    "elements-of-style@superpowers-marketplace": [
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/superpowers-marketplace/elements-of-style/1.0.0",
+        "version": "1.0.0",
+        "installedAt": "2026-03-19T20:21:56.468Z",
+        "lastUpdated": "2026-03-19T20:21:56.468Z",
+        "gitCommitSha": "6099c505c2a8eb066f3777f83a97d9d828f7954c"
+      }
+    ],
+    "episodic-memory@superpowers-marketplace": [
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/superpowers-marketplace/episodic-memory/1.0.15",
+        "version": "1.0.15",
+        "installedAt": "2026-03-19T20:22:03.852Z",
+        "lastUpdated": "2026-03-19T20:22:03.852Z",
+        "gitCommitSha": "6feaa5bd8752ae104c88d251e68ce19c30a1bd2f"
+      }
+    ],
+    "superpowers@superpowers-marketplace": [
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/superpowers-marketplace/superpowers/5.0.5",
+        "version": "5.0.5",
+        "installedAt": "2026-03-19T20:22:05.239Z",
+        "lastUpdated": "2026-03-19T20:22:05.239Z",
+        "gitCommitSha": "eccd45305a06aacccbd1d96f384b30e626a25ca0"
+      }
+    ],
+    "superpowers-chrome@superpowers-marketplace": [
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/superpowers-marketplace/superpowers-chrome/1.6.1",
+        "version": "1.6.1",
+        "installedAt": "2026-03-19T20:22:06.621Z",
+        "lastUpdated": "2026-03-19T20:22:06.621Z",
+        "gitCommitSha": "70b2c6cb56f18c6b28df0ef5cd71a44e31b0543b"
+      }
+    ],
+    "superpowers-dev@superpowers-marketplace": [
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/superpowers-marketplace/superpowers-dev/5.0.5",
+        "version": "5.0.5",
+        "installedAt": "2026-03-19T20:22:08.032Z",
+        "lastUpdated": "2026-03-19T20:22:08.032Z",
+        "gitCommitSha": "8a0a5ca6a3d98b8ab2e58a1612774b4b456b6552"
+      }
+    ],
+    "superpowers-developing-for-claude-code@superpowers-marketplace": [
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/superpowers-marketplace/superpowers-developing-for-claude-code/0.3.1",
+        "version": "0.3.1",
+        "installedAt": "2026-03-19T20:22:09.402Z",
+        "lastUpdated": "2026-03-19T20:22:09.402Z",
+        "gitCommitSha": "74afe935da49efe782907e837a27ce618498099a"
+      }
+    ],
+    "rust-analyzer-lsp@claude-plugins-official": [
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/claude-plugins-official/rust-analyzer-lsp/1.0.0",
+        "version": "1.0.0",
+        "installedAt": "2026-03-22T02:19:40.338Z",
+        "lastUpdated": "2026-03-22T02:19:40.338Z",
+        "gitCommitSha": "61c0597779bd2d670dcd4fbbf37c66aa19eb2ce6"
+      }
+    ],
+    "clangd-lsp@claude-plugins-official": [
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/claude-plugins-official/clangd-lsp/1.0.0",
+        "version": "1.0.0",
+        "installedAt": "2026-04-05T23:17:24.045Z",
+        "lastUpdated": "2026-04-05T23:17:24.045Z"
+      }
+    ],
+    "caveman@caveman": [
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/caveman/caveman/c2ed24b3e5d4",
+        "version": "c2ed24b3e5d4",
+        "installedAt": "2026-04-15T16:22:18.587Z",
+        "lastUpdated": "2026-04-15T16:22:18.587Z",
+        "gitCommitSha": "c2ed24b3e5d412cd0c25197b2bc9af587621fd99"
+      }
+    ],
+    "mongodb@claude-plugins-official": [
+      {
+        "scope": "user",
+        "installPath": "/Users/lvcasx1/.claude/plugins/cache/claude-plugins-official/mongodb/1.2.0",
+        "version": "1.2.0",
+        "installedAt": "2026-04-22T20:39:49.899Z",
+        "lastUpdated": "2026-07-23T03:42:54.713Z",
+        "gitCommitSha": "b4ea8150a020b9babaddc6c271c6dc177c06a83f"
+      }
+    ]
+  }
+}

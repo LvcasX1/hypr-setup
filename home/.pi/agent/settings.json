@@ -1,0 +1,28 @@
+{
+  "lastChangelogVersion": "0.80.10",
+  "theme": "dark",
+  "defaultProvider": "oc-sdk-go",
+  "defaultModel": "deepseek-v4-pro",
+  "defaultThinkingLevel": "high",
+  "packages": [
+    "npm:pi-opencode-bridge",
+    "git:github.com/obra/superpowers",
+    "git:github.com/MitoroMisaka/pi-tokyo-night",
+    "npm:pi-powerline-footer",
+    "npm:pi-vimmode"
+  ],
+  "workingVibe": "star trek",
+  "powerline": {
+    "preset": "default",
+    "fixedEditor": true,
+    "path": {
+      "mode": "basename"
+    },
+    "git": {
+      "showBranch": true,
+      "showStaged": true,
+      "showUnstaged": true,
+      "showUntracked": true
+    }
+  }
+}

@@ -1,0 +1,5 @@
+- [a2ui package version skew](a2ui_versions.md) — @a2ui/react@0.9.1 needs web_core@0.9.2 and markdown-it@0.0.3, not all 0.9.1
+- [a2ui v0.9 renderer quirks](a2ui_v09_renderer_quirks.md) — root id must be "root"; no Markdown primitive; flat-passthrough component shape; MessageProcessor takes array
+- [Standalone/public pages](standalone_pages.md) — top-level routes outside Layout; no usePageTitle; set document.title directly; wrap tests in MemoryRouter
+- [patterns](patterns.md) — active-tenant role path, useCase/form conventions, antd v6 prop renames vs praxis(Semi UI)
+- [testing](testing.md) — vitest Playwright browser infra; no getByDisplayValue; wrap App.useApp pages in <App>

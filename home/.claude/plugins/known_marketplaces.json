@@ -1,0 +1,26 @@
+{
+  "claude-plugins-official": {
+    "source": {
+      "source": "github",
+      "repo": "anthropics/claude-plugins-official"
+    },
+    "installLocation": "/Users/lvcasx1/.claude/plugins/marketplaces/claude-plugins-official",
+    "lastUpdated": "2026-08-18T23:31:30.335Z"
+  },
+  "superpowers-marketplace": {
+    "source": {
+      "source": "github",
+      "repo": "obra/superpowers-marketplace"
+    },
+    "installLocation": "/Users/lvcasx1/.claude/plugins/marketplaces/superpowers-marketplace",
+    "lastUpdated": "2026-03-04T15:08:54.613Z"
+  },
+  "caveman": {
+    "source": {
+      "source": "github",
+      "repo": "JuliusBrussee/caveman"
+    },
+    "installLocation": "/Users/lvcasx1/.claude/plugins/marketplaces/caveman",
+    "lastUpdated": "2026-04-15T16:22:16.927Z"
+  }
+}

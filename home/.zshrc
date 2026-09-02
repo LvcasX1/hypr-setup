@@ -1,34 +1,63 @@
-# Uncomment next line + add `zprof` at bottom of file to profile startup.
-# zmodload zsh/zprof
+# PATH.
+# Must be set here, not just inherited: ~/.local/bin reaches the environment
+# only via /etc/profile, which /etc/zsh/zprofile sources for *login* shells
+# only. Non-login interactive shells therefore had no ~/.local/bin, so claude,
+# deja and p10k-solitude-colors were "command not found". Safe above the
+# instant prompt block -- assignments print nothing to the console.
+# bun keeps `bun add -g` binaries in $BUN_INSTALL/bin. Pin BUN_INSTALL: left
+# unset, the Arch build derives it from the XDG cache and drops binaries in
+# ~/.cache/.bun/bin, where anything treating ~/.cache as disposable may delete
+# them.
+export BUN_INSTALL="$HOME/.bun"
 
-# Powerlevel10k instant prompt. Must stay near the top of ~/.zshrc.
+typeset -U path PATH                       # drop duplicate entries
+for _d in "$HOME/.local/bin" "$HOME/bin" "$BUN_INSTALL/bin"; do
+  [[ -d $_d ]] && path=("$_d" $path)
+done
+unset _d
+export PATH
+
+# Auto-launch tmux for interactive shells.
+# Kept ABOVE the p10k instant prompt block: tmux takes over the terminal, and
+# starting it after instant prompt has painted causes a prompt flash and can
+# trip p10k's "console output during initialization" warning.
+#
+# The guards keep the takeover to real human terminals. Tools that snapshot the
+# shell with `zsh -i -c ...` -- Claude Code among them -- get an interactive
+# shell without a usable terminal; unguarded, `tmux attach` there either hangs
+# forever holding the pty or dies with "open terminal failed: not a terminal",
+# and the command it was asked to run never executes.
+if [[ -o interactive ]] \
+  && [[ -z $TMUX && -z $CLAUDECODE && -z $ZSH_EXECUTION_STRING ]] \
+  && [[ -t 0 && -t 1 ]] \
+  && command -v tmux &>/dev/null; then
+  tmux attach-session -t default || tmux new-session -s default
+fi
+
+# Enable Powerlevel10k instant prompt. Should stay close to the top of ~/.zshrc.
 # Initialization code that may require console input (password prompts, [y/n]
-# confirmations, etc.) must go above this block; everything else below.
+# confirmations, etc.) must go above this block; everything else may go below.
 if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
   source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
 fi
 
-# Amazon Q pre block. Keep at the top of this file.
-[[ -f "${HOME}/Library/Application Support/amazon-q/shell/zshrc.pre.zsh" ]] && builtin source "${HOME}/Library/Application Support/amazon-q/shell/zshrc.pre.zsh"
-# Fig pre block. Keep at the top of this file.
-[[ -f "$HOME/.fig/shell/zshrc.pre.zsh" ]] && builtin source "$HOME/.fig/shell/zshrc.pre.zsh"
 # If you come from bash you might have to change your $PATH.
-# export PATH=$HOME/bin:/usr/local/bin:$PATH
+# export PATH=$HOME/bin:$HOME/.local/bin:/usr/local/bin:$PATH
 
-# Path to your oh-my-zsh installation.
-export ZSH="/Users/lvcasx1/.oh-my-zsh"
+# Path to your Oh My Zsh installation.
+export ZSH="$HOME/.oh-my-zsh"
 
 # Set name of the theme to load --- if set to "random", it will
-# load a random theme each time oh-my-zsh is loaded, in which case,
+# load a random theme each time Oh My Zsh is loaded, in which case,
 # to know which specific one was loaded, run: echo $RANDOM_THEME
 # See https://github.com/ohmyzsh/ohmyzsh/wiki/Themes
-# ZSH_THEME="miloshadzic"
+# ZSH_THEME="robbyrussell"
 # ZSH_THEME="gnzh"
 ZSH_THEME="powerlevel10k/powerlevel10k"
 
 # Set list of themes to pick from when loading at random
 # Setting this variable when ZSH_THEME=random will cause zsh to load
-# a theme from this variable instead of looking in ~/.oh-my-zsh/themes/
+# a theme from this variable instead of looking in $ZSH/themes/
 # If set to an empty array, this variable will have no effect.
 # ZSH_THEME_RANDOM_CANDIDATES=( "robbyrussell" "agnoster" )
 
@@ -39,17 +68,16 @@ ZSH_THEME="powerlevel10k/powerlevel10k"
 # Case-sensitive completion must be off. _ and - will be interchangeable.
 # HYPHEN_INSENSITIVE="true"
 
-# Uncomment the following line to disable bi-weekly auto-update checks.
-# DISABLE_AUTO_UPDATE="true"
-
-# Uncomment the following line to automatically update without prompting.
-# DISABLE_UPDATE_PROMPT="true"
+# Uncomment one of the following lines to change the auto-update behavior
+# zstyle ':omz:update' mode disabled  # disable automatic updates
+# zstyle ':omz:update' mode auto      # update automatically without asking
+# zstyle ':omz:update' mode reminder  # just remind me to update when it's time
 
 # Uncomment the following line to change how often to auto-update (in days).
-# export UPDATE_ZSH_DAYS=13
+# zstyle ':omz:update' frequency 13
 
 # Uncomment the following line if pasting URLs and other text is messed up.
-# DISABLE_MAGIC_FUNCTIONS=true
+# DISABLE_MAGIC_FUNCTIONS="true"
 
 # Uncomment the following line to disable colors in ls.
 # DISABLE_LS_COLORS="true"
@@ -61,6 +89,9 @@ ZSH_THEME="powerlevel10k/powerlevel10k"
 # ENABLE_CORRECTION="true"
 
 # Uncomment the following line to display red dots whilst waiting for completion.
+# You can also set it to another string to have that shown instead of the default red dots.
+# e.g. COMPLETION_WAITING_DOTS="%F{yellow}waiting...%f"
+# Caution: this setting can cause issues with multiline prompts in zsh < 5.7.1 (see #5765)
 # COMPLETION_WAITING_DOTS="true"
 
 # Uncomment the following line if you want to disable marking untracked files
@@ -69,7 +100,7 @@ ZSH_THEME="powerlevel10k/powerlevel10k"
 # DISABLE_UNTRACKED_FILES_DIRTY="true"
 DISABLE_AUTO_UPDATE="true"
 DISABLE_MAGIC_FUNCTIONS="true"
-DISABLE_COMPFIX="true"
+ZSH_DISABLE_COMPFIX="true"
 
 # Uncomment the following line if you want to change the command execution time
 # stamp shown in the history command output.
@@ -81,24 +112,21 @@ DISABLE_COMPFIX="true"
 
 # Would you like to use another custom folder than $ZSH/custom?
 # ZSH_CUSTOM=/path/to/new-custom-folder
-
-# Cache completions aggressively
-autoload -Uz compinit
-if [ "$(date +'%j')" != "$(stat -f '%Sm' -t '%j' ~/.zcompdump 2>/dev/null)" ]; then
-  compinit
-else
-  compinit -C
-fi
+#
+# Completions are initialized by oh-my-zsh.sh below, which already caches
+# aggressively: it rebuilds the dump only when the omz revision or $fpath
+# changes, then zrecompiles it. A manual compinit here ran it a second time
+# against a second dump file, for ~2x the cost and no benefit.
 
 # Which plugins would you like to load?
-# Standard plugins can be found in ~/.oh-my-zsh/plugins/*
-# Custom plugins may be added to ~/.oh-my-zsh/custom/plugins/
+# Standard plugins can be found in $ZSH/plugins/
+# Custom plugins may be added to $ZSH_CUSTOM/plugins/
 # Example format: plugins=(rails git textmate ruby lighthouse)
 # Add wisely, as too many plugins slow down shell startup.
 plugins=(
   git
   wd
-  zsh-autosuggestions
+  deja
   zsh-syntax-highlighting
 )
 
@@ -115,130 +143,53 @@ source $ZSH/oh-my-zsh.sh
 # if [[ -n $SSH_CONNECTION ]]; then
 #   export EDITOR='vim'
 # else
-#   export EDITOR='mvim'
+#   export EDITOR='nvim'
 # fi
 
 # Compilation flags
-# export ARCHFLAGS="-arch x86_64"
+# export ARCHFLAGS="-arch $(uname -m)"
 
-# Set personal aliases, overriding those provided by oh-my-zsh libs,
-# plugins, and themes. Aliases can be placed here, though oh-my-zsh
-# users are encouraged to define aliases within the ZSH_CUSTOM folder.
+# Set personal aliases, overriding those provided by Oh My Zsh libs,
+# plugins, and themes. Aliases can be placed here, though Oh My Zsh
+# users are encouraged to define aliases within a top-level file in
+# the $ZSH_CUSTOM folder, with .zsh extension. Examples:
+# - $ZSH_CUSTOM/aliases.zsh
+# - $ZSH_CUSTOM/macos.zsh
 # For a full list of active aliases, run `alias`.
 #
 # Example aliases
-alias zshconfig="nvim ~/.zshrc"
+# alias zshconfig="mate ~/.zshrc"
 # alias ohmyzsh="mate ~/.oh-my-zsh"
-export NVM_DIR="$HOME/.nvm"
-# Eagerly add the default node version's bin to PATH so child processes
-# (Claude Code hooks, subshells, etc.) can find `node` without nvm init.
-# Cheap: one file read + one glob, no nvm.sh sourcing.
-if [ -r "$NVM_DIR/alias/default" ]; then
-  _nvm_default=$(<"$NVM_DIR/alias/default")
-  if [ -d "$NVM_DIR/versions/node/v$_nvm_default/bin" ]; then
-    _nvm_node_bin="$NVM_DIR/versions/node/v$_nvm_default/bin"
-  else
-    _nvm_matches=("$NVM_DIR"/versions/node/v"${_nvm_default}"*/bin(N/om))
-    _nvm_node_bin="${_nvm_matches[1]}"
-    unset _nvm_matches
-  fi
-  [ -n "$_nvm_node_bin" ] && export PATH="$_nvm_node_bin:$PATH"
-  unset _nvm_default _nvm_node_bin
-fi
-# Lazy-load nvm itself. Sourcing nvm.sh eagerly was ~55% of zsh startup time.
-# First call to `nvm` loads nvm + completions, then re-runs the cmd.
-_nvm_lazy_load() {
-  unset -f nvm 2>/dev/null
-  [ -s "/opt/homebrew/opt/nvm/nvm.sh" ] && \. "/opt/homebrew/opt/nvm/nvm.sh"
-  [ -s "/opt/homebrew/opt/nvm/etc/bash_completion.d/nvm" ] && \. "/opt/homebrew/opt/nvm/etc/bash_completion.d/nvm"
-}
-nvm() {
-  _nvm_lazy_load
-  nvm "$@"
-}
 
-tslogin() {
-  tsh login --proxy=go.lemontech.house:443 --user="$1"
-}
+# ---------------------------------------------------------------------------
+# Aliases
+# Must stay below `source $ZSH/oh-my-zsh.sh` so these win over Oh My Zsh's own
+# definitions (it ships its own `ls`).
+# ---------------------------------------------------------------------------
 
-length() {
-  echo -n "$1" | wc -c
-}
+# Config
+alias zshconfig="nvim ~/.zshrc"
 
-ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE="20"
-ZSH_AUTOSUGGEST_USE_ASYNC=1
-
-alias list="ls -l -a"
+# Listing
 alias ls="eza --color=always --long --git --icons=always"
-alias null="cat /dev/null"
-alias generate_apikey="openssl rand -hex $1"
-alias cat="ccat"
-alias tree="find . -print | sed -e 's;[^/]*/;|____;g;s;____|; |;g'"
-alias tsklogin="tsh kube login $1"
-alias runmongo="docker run --rm -it -p 27017:27017 --name mongo mongo:latest"
-alias clauderoot="claude --dangerously-skip-permissions"
-alias routes="rails routes | fzf -e"
-alias resetaudio="sudo killall coreaudiod"
-alias spotify="spotify_player"
-alias op="opencode"
-# Add RVM to PATH for scripting. Make sure this is the last PATH variable change.
-export PATH="$PATH:$HOME/.rvm/bin"
-export PATH="/usr/local/opt/ruby/bin:$PATH"
-# Hardcoded `brew --prefix openssl@1.1` path. Was forking brew on every shell start (~1.2s).
-export RUBY_CONFIGURE_OPTS="--with-openssl-dir=/opt/homebrew/opt/openssl@1.1"
-export PATH="/opt/homebrew/opt/python@3.13/libexec/bin:$PATH"
-export PATH="$PATH:/Applications/WezTerm.app/Contents/MacOS"
-export PATH="$PATH:/Applications/WebStorm.app/Contents/MacOS"
 
-test -e "${HOME}/.iterm2_shell_integration.zsh" && source "${HOME}/.iterm2_shell_integration.zsh"
+# Docker one-shots
+alias run-mongo="docker run --rm -d -p 2701:2701 --name mongo mongo:latest"
+alias run-redis="docker run --rm -d -p 6379:6379 --name redis redis:latest"
 
-export GOPATH=$HOME/go
-export PATH=$PATH:$GOPATH/bin
-export PATH=$PATH:/Users/lvcasx1/.spicetify
-# Dropped duplicate `/usr/local/opt/python@3.13` (Intel path); ARM uses /opt/homebrew above.
+# Solitude
+# Repaint ~/.p10k.zsh in the Solitude palette. Run after `p10k configure`,
+# which rewrites the file with its own bright 256-colors. Idempotent.
+# Palette: ~/dotfiles/hypr-solitude/README.md
+alias p10ktheme="p10k-solitude-colors && exec zsh"
 
-# Fig post block. Keep at the bottom of this file.
-[[ -f "$HOME/.fig/shell/zshrc.post.zsh" ]] && builtin source "$HOME/.fig/shell/zshrc.post.zsh"
-
-# Amazon Q post block. Keep at the bottom of this file.
-[[ -f "${HOME}/Library/Application Support/amazon-q/shell/zshrc.post.zsh" ]] && builtin source "${HOME}/Library/Application Support/amazon-q/shell/zshrc.post.zsh"
-# Dropped duplicate `source ~/zsh-syntax-highlighting/...`; oh-my-zsh plugin loads it.
-
-[ -f ~/.fzf.zsh ] && source ~/.fzf.zsh
-
-# CLI Frontend Generator
-export PATH="$PATH:/Users/lvcasx1/.local/bin"
-
-# Added by Antigravity
-export PATH="/Users/lvcasx1/.antigravity/antigravity/bin:$PATH"
-
-# Adds VITASDK
-export VITASDK=/usr/local/vitasdk
-export PATH=$VITASDK/bin:$PATH # Add VITASDK to PATH
-
-# bun completions
-[ -s "/Users/lvcasx1/.bun/_bun" ] && source "/Users/lvcasx1/.bun/_bun"
-
-# bun
-export BUN_INSTALL="$HOME/.bun"
-export PATH="$BUN_INSTALL/bin:$PATH"
-
-# devkitpro
-export DEVKITPRO=/opt/devkitpro
-export DEVKITARM="${DEVKITPRO}/devkitARM"
-export DEVKITPPC="${DEVKITPRO}/devkitPPC"
-export PATH="${DEVKITPRO}/tools/bin:${PATH}"
-
-# pnpm
-export PNPM_HOME="/Users/lvcasx1/Library/pnpm"
-case ":$PATH:" in
-*":$PNPM_HOME:"*) ;;
-*) export PATH="$PNPM_HOME:$PATH" ;;
-esac
-# pnpm end
-
-# Powerlevel10k user config — generated by `p10k configure` on first run.
+# To customize prompt, run `p10k configure` or edit ~/.p10k.zsh.
 [[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh
 
-# BasicTeX / pdflatex
-export PATH="/usr/local/texlive/2026basic/bin/universal-darwin:$PATH"
+
+
+if [[ -r "$HOME/.local/share/deja/init.zsh" ]]; then
+  source "$HOME/.local/share/deja/init.zsh"
+else
+  eval "$(deja init zsh)"
+fi

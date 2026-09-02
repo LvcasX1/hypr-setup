@@ -1,14 +1,3 @@
-# This is Git's per-user configuration file.
 [user]
 	name = Lucas Campos
 	email = ilucas.gp7@gmail.com
-	signingkey = /Users/lvcasx1/.ssh/id_ed25519.pub
-# Please adapt and uncomment the following lines:
-#	name = Lucas Campos
-#	email = ilucas.gp7@gmail.com
-[init]
-	defaultBranch = master
-[gpg]
-	format = ssh
-[commit]
-	gpgsign = true

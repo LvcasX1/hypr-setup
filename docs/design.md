@@ -462,64 +462,6 @@ that added `-N` descriptions to every binding and a `?` popup calling
 `omarchy-menu-tmux-keybindings`. That popup only works on Omarchy, so the older
 file is the better starting point here.
 
-## Telegram
-
-[`telegram/`](../telegram/) → applied from inside the app, not copied into a config
-directory. Telegram Desktop's palette is **586 named colours**, which is not a
-design exercise but data entry, so [`build.py`](telegram/build.py) generates it
-from two upstream files and a small table of decisions:
-
-| Input | What it provides |
-| --- | --- |
-| lib_ui's `colors.palette` | the authoritative name list, the order, and the derivation graph (`windowFgOver: windowFg;`). References are copied through untouched, so every colour defined in terms of another follows whatever this file does to its parent — 110 of the 586 come free that way. |
-| tdesktop's `night.tdesktop-theme` | the *source* colour for each name. Starting from the light default and inverting it gets the semantics wrong — a dark theme is not a light theme upside down — so the lightness relationships come from a palette already designed dark. |
-
-Every source colour is then pushed into the slate: hue locked to 202°, chroma
-collapsed onto a curve **read off the theme's own tokens** (Solitude is most
-saturated where it is darkest, which is what keeps its near-blacks from reading
-as flat grey), and lightness remapped so night's window background and window
-text land on `#101315` and `#cacccc`. On top of that sits a table of ~70
-overrides, for the colours where a token means something specific and a
-transform should not be guessing.
-
-The decisions worth knowing:
-
-| | |
-| --- | --- |
-| Incoming bubble | `background` — the same `#101315` slab the bar island is, sitting on the same wallpaper |
-| Outgoing bubble | `selection` — two steps, both tokens, and the pair reads at a glance without either being coloured |
-| Active chat row | `selection`, not the accent. A full-width accent bar is the loudest thing on screen and the chat list always has one. |
-| Filled controls | `accent` with `#101315` ink. Never light text on a mid-slate fill — `#cacccc` on `#798186` is 2.4:1. |
-| Secondary text | `accent`, not `muted`. `muted` on the background is 2.2:1, which is fine for a dividing line and not fine for a line of text. `muted` keeps the dividers, the disabled controls, and the placeholders. |
-| Destructive / error | `urgent`, and nothing else is |
-| Group member names | the eight are the one set that has to stay countable, and night spreads them across the wheel rather than across lightness — so collapsing the hue leaves them identical. The spread is rebuilt over a band bounded at both ends: below it a name stops clearing 4.5:1 on the bubble, above it every name is white. |
-
-Two things it cannot do. Telegram has no gradient border, so the frame takes the
-gradient's start colour flat, the same concession `desktop/quickshell/shell.qml` makes for Qt. And
-nothing in the palette recolours an app's own artwork, so vendor colour survives
-in avatars and stickers exactly as it does in the launcher's icon column.
-
-`build.py` refuses to write a file it knows is broken: an override naming a
-colour that does not exist in this version of the palette, a value that is
-neither a colour nor a name, a reference chain that never reaches a literal.
-`--audit` prints the contrast of every foreground/background pair it can name.
-
-```sh
-python3 telegram/build.py            # writes the palette and the packaged theme
-python3 telegram/build.py --audit    # contrast report, writes nothing
-```
-
-Every audited pair clears 4.5:1 except `placeholderFg`, deliberately at 3.1:1.
-
-Two outputs. [`solitude.tdesktop-theme`](telegram/) is the palette plus
-`1-on-pole.jpg` as the chat background; `solitude.tdesktop-palette` is the
-palette alone, for keeping a background you already have.
-
-**To apply it**, send the file to Saved Messages and click it in the app. That
-is the documented route and the only one that works: passing the path on the
-command line to a running instance is read as a file to *send*, and opens a
-"Forward to…" box rather than a theme preview.
-
 ## yazi
 
 [`config/yazi/`](../config/yazi/) → `~/.config/yazi/`. Two files, and the first one names no
@@ -620,7 +562,6 @@ To carry the theme past the compositor and the bar:
 | GTK / icons | `Yaru-sage-dark` |
 | Neovim | [`config/nvim/`](../config/nvim/) — see [Neovim](#neovim) |
 | VS Code | Noctokai (`farigab.noctokai-theme`) |
-| Telegram Desktop | [`telegram/`](../telegram/) — see [Telegram](#telegram) |
 | yazi | [`config/yazi/`](../config/yazi/) — see [yazi](#yazi) |
 | btop, helix, Chromium | derive from the palette above |
 
@@ -631,7 +572,6 @@ Hyprland --verify-config -c ~/.config/hypr/hyprland.lua
 alacritty migrate -d -c ~/.config/alacritty/alacritty.toml >/dev/null && echo alacritty ok
 tmux -L check -f ~/.config/tmux/tmux.conf new-session -d 'exit' && echo tmux ok  # -L: own socket, never touches a running server
 dunstctl reload && echo dunst ok                # unknown keys are warned about on the daemon's stderr
-python3 telegram/build.py --audit               # rebuild + contrast report
 python3 -c 'import tomllib;tomllib.load(open("yazi/theme.toml","rb"))' && echo yazi ok
 quickshell -p ~/.config/quickshell/shell.qml    # expect "Configuration Loaded"
 scripts/nvim-deps.sh --check                          # every external binary nvim needs

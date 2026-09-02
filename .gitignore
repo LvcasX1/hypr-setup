@@ -1,10 +1,3 @@
-# Build artifacts
-# build.py regenerates this from solitude.tdesktop-palette; it is a 1.8M zip
-# and nothing but an output.
-telegram/solitude.tdesktop-theme
-telegram/.cache/
-telegram/__pycache__/
-
 # Secrets — real values live outside the repo
 .env
 .env.*

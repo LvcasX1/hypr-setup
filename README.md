@@ -29,7 +29,7 @@ nothing.
 | `20-link` | Deploys everything in `manifest.conf` into `$HOME` and `$XDG_CONFIG_HOME` |
 | `30-services` | Enables NetworkManager, iwd, bluetooth, power-profiles-daemon, fstrim, sddm, and the user units |
 | `40-sddm` | Installs the greeter theme under `/usr/share` and puts SDDM on Wayland |
-| `50-themes` | GTK to dark, builds the Telegram theme, checks Neovim's external tools |
+| `50-themes` | GTK to dark, checks Neovim's external tools |
 | `60-hardware` | MacBookPro14,x suspend/power fixes — gated on the model and confirmed before applying |
 
 ```sh
@@ -83,7 +83,6 @@ config/             $XDG_CONFIG_HOME — nvim, tmux, yazi, ghostty, git
 desktop/            hypr, quickshell, alacritty, dunst
 backgrounds/        wallpapers, linked to ~/.config/hypr/backgrounds
 sddm/               greeter theme, copied to /usr/share
-telegram/           build.py + palette; the built theme is not tracked
 scripts/            standalone tools, see below
 docs/design.md      the look, and why
 ```

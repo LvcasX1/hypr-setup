@@ -1,0 +1,12 @@
+[SddmGreeterTheme]
+Name=Solitude
+Description=Near-monochrome slate login for the Solitude Hyprland setup
+Author=lvcasx1
+License=MIT
+Type=sddm-theme
+Version=1.0
+MainScript=Main.qml
+ConfigFile=theme.conf
+TranslationsDirectory=/usr/share/sddm/translations
+Theme-Id=solitude
+Theme-API=2.0

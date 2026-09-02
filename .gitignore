@@ -1,0 +1,43 @@
+# Build artifacts
+# build.py regenerates this from solitude.tdesktop-palette; it is a 1.8M zip
+# and nothing but an output.
+telegram/solitude.tdesktop-theme
+telegram/.cache/
+telegram/__pycache__/
+
+# Secrets — real values live outside the repo
+.env
+.env.*
+*.secret
+*.secrets
+id_rsa*
+id_ed25519*
+*.pem
+*.key
+known_hosts*
+config/*/.credentials.json
+home/.claude/.credentials.json
+
+# App-written state that lands inside tracked config dirs
+config/nvim/lazy-lock.json.bak
+config/nvim/data/
+config/nvim/.repro/
+config/nvim/*.log
+home/.claude/projects/
+home/.claude/sessions/
+home/.claude/todos/
+home/.claude/history.jsonl
+home/.claude/*.jsonl
+home/.claude/*.log
+home/.claude/plugins/cache/
+home/.claude/plugins/data/
+home/.claude/plugins/marketplaces/
+home/.pi/agent/sessions/
+home/.pi/agent/auth.json
+
+# Noise
+*.bak
+*.bak-*
+*~
+*.swp
+.DS_Store

@@ -1,36 +1,33 @@
 # hypr-solitude
 
-Takes a minimal Arch install to this desktop — Hyprland, Quickshell, and the
-whole shell/editor/terminal setup around it — in one run.
+A complete Arch + Hyprland desktop — compositor, bar, greeter, shell, editor —
+that installs itself in one run.
+
+![The Solitude desktop: island bar, Solitude palette, hyprpaper wallpaper](docs/img/desktop.jpg)
+
+---
+
+## Install
 
 ```sh
-git clone <this-repo> ~/hypr-solitude
+git clone git@github.com:LvcasX1/hypr-setup.git ~/hypr-solitude
 cd ~/hypr-solitude
-./install.sh --dry-run   # read it first
-./install.sh
+
+./install.sh --dry-run    # see exactly what it would do
+./install.sh              # do it
 ```
 
-Then log out and back in. SDDM is enabled but not started, so it takes over on
-the next boot rather than pulling the VT out from under the install.
+Log out and back in. SDDM is enabled but never started during the install, so
+it takes over on the next boot instead of pulling the terminal out from under
+you.
 
-For the palette, geometry and the reasoning behind the look, see
-[docs/design.md](docs/design.md).
+> **Safe to re-run.** Every step is idempotent. A second run reports `have` and
+> changes nothing. Anything real already sitting where a config belongs is moved
+> to `~/.hypr-solitude-backup/<timestamp>/` — nothing is ever deleted.
 
-## What it does
-
-Steps live in `steps/` and run in filename order. Each is sourced by
-`install.sh`, so they share the helpers in `lib/common.sh` and one sudo
-timestamp. All of them are re-runnable: a second run reports `have` and changes
-nothing.
-
-| Step | What |
-| --- | --- |
-| `10-packages` | `packages/pacman.txt` via pacman, then builds `yay` if absent and does `packages/aur.txt` |
-| `20-link` | Deploys everything in `manifest.conf` into `$HOME` and `$XDG_CONFIG_HOME` |
-| `30-services` | Enables NetworkManager, iwd, bluetooth, power-profiles-daemon, fstrim, sddm, and the user units |
-| `40-sddm` | Installs the greeter theme under `/usr/share` and puts SDDM on Wayland |
-| `50-themes` | GTK to dark, checks Neovim's external tools |
-| `60-hardware` | MacBookPro14,x suspend/power fixes — gated on the model and confirmed before applying |
+It refuses to run as root. Steps that need root call `sudo` themselves;
+running the whole thing as root would leave everything it writes into `$HOME`
+owned by root.
 
 ```sh
 ./install.sh --dry-run       # print what would happen, touch nothing
@@ -39,63 +36,109 @@ nothing.
 ./install.sh --list          # show the steps and stop
 ```
 
-It refuses to run as root. Steps that need root call `sudo` themselves —
-running the whole thing as root would leave everything it writes into `$HOME`
-owned by root.
+---
 
-## The manifest
+## What you get
 
-`manifest.conf` is one line per deployed path, and the prefix decides where it
-lands: `home/X` → `$HOME/X`, `config/X` and `desktop/X` → `$XDG_CONFIG_HOME/`.
+| | |
+| --- | --- |
+| **Compositor** | Hyprland, configured in Lua — 5/10 gaps, 2px 45° gradient borders, 6px superellipse rounding, no blur or shadow |
+| **Bar** | Quickshell island bar — Arch menu, workspaces, clock, tray |
+| **Greeter** | SDDM on Wayland with the Solitude QML theme |
+| **Lock / idle** | hyprlock + hypridle, themed to match |
+| **Terminal** | Alacritty, with the palette as ANSI slots 0–15 so tmux and the prompt inherit it |
+| **Shell** | zsh + oh-my-zsh + Powerlevel10k, repainted in Solitude |
+| **Editor** | Neovim (LazyVim) with the Solitude colorscheme, and every external tool Mason needs |
+| **Also** | tmux, yazi, dunst, hyprpaper, GTK dark, MacBook power fixes |
+
+The full design reasoning — palette, geometry, why each choice — is in
+[docs/design.md](docs/design.md).
+
+---
+
+## How it works
+
+Steps live in `steps/` and run in filename order. `install.sh` sources them, so
+they share the helpers in `lib/common.sh` and a single sudo timestamp.
+
+| Step | What it does |
+| --- | --- |
+| **10-packages** | Installs `packages/pacman.txt`, builds `yay` if absent, then `packages/aur.txt` |
+| **15-checkouts** | Clones oh-my-zsh, Powerlevel10k, zsh-syntax-highlighting and deja, then builds the deja binary |
+| **20-link** | Deploys every entry in `manifest.conf` into `$HOME` and `$XDG_CONFIG_HOME` |
+| **30-services** | Enables NetworkManager, iwd, bluetooth, power-profiles-daemon, fstrim, SDDM and the user units |
+| **40-sddm** | Installs the greeter theme under `/usr/share` and puts SDDM on Wayland |
+| **50-themes** | Sets GTK to dark and checks Neovim's external tools |
+| **60-hardware** | MacBookPro14,x suspend and power fixes — gated on the model, and confirmed before applying |
+
+`15-checkouts` runs before anything is linked for a reason: `.zshrc` does
+`source $ZSH/oh-my-zsh.sh` and names `deja` and `zsh-syntax-highlighting` in
+`plugins=()`. Link the shell config before those exist and every new zsh errors.
+
+---
+
+## Where things go
+
+`manifest.conf` is one line per deployed path. The prefix decides the target:
+
+| Prefix | Lands in |
+| --- | --- |
+| `home/X` | `$HOME/X` |
+| `config/X` | `$XDG_CONFIG_HOME/X` |
+| `desktop/hypr/X` | `$XDG_CONFIG_HOME/hypr/X` |
+
 Three modes, because not everything can be a symlink:
 
-| Mode | Behaviour | For |
+| Mode | Behaviour | Used for |
 | --- | --- | --- |
-| `link` | Symlink into the repo. Editing the file in `~` edits the repo — the point of the thing. | Almost everything |
-| `render` | Copy, substituting `@HOME@`. | Formats with no variable expansion of their own: `hyprlock.conf`, `hyprpaper.conf`, yazi's `theme.toml`, each of which needs an absolute path a symlink cannot carry |
-| `once` | Render only if the target is absent, then never touch it. | `hyprland.lua`, the entry point where machine-local lines go |
+| **link** | Symlink into the repo. Editing the file in `~` edits the repo — that is the point. | Almost everything |
+| **render** | Copy, substituting `@HOME@`. | Formats with no variable expansion of their own — `hyprlock.conf`, `hyprpaper.conf`, yazi's `theme.toml`, each needing an absolute path a symlink cannot carry |
+| **once** | Write only if the target is absent, then never touch it again. | `hyprland.lua`, the entry point where your machine-local lines live |
 
 A directory entry links as a whole directory, so files added inside it later
-appear here on their own. A file entry links alone — use that for a directory
+show up here on their own. A file entry links alone — use that for a directory
 the app also fills with its own state.
 
-Anything real already sitting at a target is moved to
-`~/.hypr-solitude-backup/<timestamp>/` before the link is made. Nothing is
-deleted.
+**One file stays yours.** `~/.config/hypr/monitors.lua` is rewritten by the
+bar's Display panel whenever you pick a scale, so the installer seeds it once
+with a sane default and then leaves it alone. It has to exist before Hyprland
+first reads the config, because `hyprland.lua` requires it.
 
-### What stays machine-local
-
-`~/.config/hypr/monitors.lua` is written by the bar's Display panel when you
-pick a scale, so it is seeded once with a sane default and then left alone. It
-has to exist before Hyprland first reads the config, because `hyprland.lua`
-requires it.
+---
 
 ## Layout
 
 ```
-install.sh          entry point
-manifest.conf       what gets deployed where
-lib/common.sh       logging, link/render, sudo handling
-packages/           pacman.txt, aur.txt
-steps/              the six steps above
-home/               dotfiles for $HOME — zsh, git, agents
-config/             $XDG_CONFIG_HOME — nvim, tmux, yazi, ghostty, git
-desktop/            hypr, quickshell, alacritty, dunst
-backgrounds/        wallpapers, linked to ~/.config/hypr/backgrounds
-sddm/               greeter theme, copied to /usr/share
-scripts/            standalone tools, see below
-docs/design.md      the look, and why
+install.sh            entry point
+manifest.conf         what gets deployed where
+lib/common.sh         logging, link/render, sudo handling
+packages/             pacman.txt, aur.txt
+steps/                the seven steps above
+
+home/                 dotfiles for $HOME — zsh, git, agents, ~/.local/bin
+config/               $XDG_CONFIG_HOME — nvim, tmux, yazi, ghostty, git, systemd
+desktop/              hypr, quickshell, alacritty, dunst
+backgrounds/          wallpapers, linked to ~/.config/hypr/backgrounds
+sddm/                 greeter theme, copied to /usr/share
+
+scripts/              standalone tools
+docs/design.md        the look, and why
 ```
+
+---
 
 ## Scripts
 
-Each runs on its own and none of them need the installer.
+Each runs on its own; none of them need the installer.
 
 | Script | What |
 | --- | --- |
 | `scripts/nvim-deps.sh` | Everything Neovim shells out to. `--check` reports without installing |
-| `scripts/macbook-suspend-fix.sh` | The MacBookPro14,x fixes `60-hardware` applies |
+| `scripts/macbook-suspend-fix.sh` | The MacBookPro14,x fixes that `60-hardware` applies |
 | `scripts/battery-drain-check.sh` | Drain against a saved baseline: `--reset`, unplug, wait, re-run |
+| `p10k-solitude-colors` | Repaints `~/.p10k.zsh` in the Solitude palette after `p10k configure` resets it. Linked into `~/.local/bin`, aliased as `p10ktheme` |
+
+---
 
 ## Checking your work
 
@@ -109,13 +152,16 @@ grep ERROR ~/.local/state/nvim/mason.log | tail # empty is the pass condition
 
 `--verify-config` is strict on a Lua config: it rejects unknown config keys,
 invalid dispatcher arguments and unknown window-rule fields, and a clean run
-prints `config ok`. The one gap is bind flags — a misspelled flag passes
+prints `config ok`. Its one gap is bind flags — a misspelled flag passes
 silently — so those are worth an eye of your own.
+
+---
 
 ## Not included
 
 - **Fourteen bar modules.** Audio, network, Bluetooth, tray, power, weather,
   media and the rest are specified in [docs/design.md](docs/design.md) but not
   implemented. Expect a correct-looking bar with an empty right section.
-- **Secrets.** Nothing credential-shaped is tracked. See `.gitignore`.
+- **Secrets.** Nothing credential-shaped is tracked — no tokens, keys or
+  `hosts.yml`. See `.gitignore`.
 - **The full keybinding set.** Only the subset that needs no Omarchy binary.

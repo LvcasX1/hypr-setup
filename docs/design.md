@@ -204,7 +204,7 @@ hue only where it is earned.
 | center | Media | play `U+F040A` · pause `U+F03E4` · prev `U+F04AE` · next `U+F04AD` · idle `U+F075A` |
 | center | System update | `U+F021` |
 | right | Tray | app-supplied icons, hover to reveal |
-| right | AirPods | third-party, battery per bud |
+| right | AirPods | the product outline the daemon reports — buds, Pro or Max — then the lower pod's level. Panel: battery per pod and the case, listening modes, adaptive level, Conversation Awareness, One-Bud ANC, ear detection, lid |
 | right | Tailscale | `U+F0582` up · `U+F0032` down |
 | right | Agents | `U+F16A3` |
 | right | Bluetooth | connected `U+F00B1` · on `U+F00AF` · off `U+F00B2` |
@@ -214,7 +214,55 @@ hue only where it is earned.
 | right | Power | battery ladder `U+F008x` · charging `U+F0084` |
 
 Every glyph is Nerd Font Material Design (`U+F0xxx`), except weather
-(`U+E3xx`, Weather Icons) and the Arch mark. Nothing here needs a second font.
+(`U+E3xx`, Weather Icons), the Arch mark, and the AirPods mark, which is drawn
+rather than typed — see below. Nothing here needs a second font.
+
+#### AirPods
+
+Ported from [thisisgm/omarchy-pods](https://github.com/thisisgm/omarchy-pods)
+(MIT) into this file's tokens: the parsing is `desktop/quickshell/pods.js`, the
+module and panel are components in `shell.qml`, and every surface they draw is
+one already specified above — `PanelHero`, `PanelRow`, `PanelSlider`,
+`ToggleSwitch`, the section headers and the 4px slider trough, which the battery
+meters reuse.
+
+It sits beside Bluetooth rather than inside it because BlueZ can see none of
+this. There is no `org.bluez.Battery1` for AirPods, so per-pod battery, the
+listening mode and ear detection come from `librepods`, which speaks Apple's
+AAP protocol over L2CAP and publishes one line of JSON to
+`$XDG_STATE_HOME/librepods/status.json` on every change. Bluetooth shows the
+link; this shows the device. The upstream plugin's own reasoning for what the
+panel leaves out holds here too: volume and output device belong to the Audio
+panel, connect and forget to the Bluetooth panel, Spatial Audio has no renderer
+on Linux, and mic mode is not an AirPods control at all.
+
+Which rows exist is the daemon's answer, not a guess: an AirPods 3 has no
+listening modes and gets no section, a Pro 3 dropped Off and gets no Off row, an
+AirPods Max has one battery and no case, and One-Bud ANC needs a second bud, so
+a Max shows Conversation Awareness without it.
+
+The mark is the one place this bar draws instead of typing.
+`desktop/quickshell/AirPodsIcon.qml` is Apple's own product outline — stemmed
+buds, AirPods Pro or AirPods Max, picked from what the daemon reports — carried
+over from the upstream plugin as one `QtQuick.Shapes` path each, fitted to its
+measured ink box because Apple's artboards sit the art low.
+
+The obvious alternative does not work: `U+F1085` nf-md-earbuds is in this font's
+cmap, `fc-match :charset=F1085` says yes, and it renders as the letters `LOG`.
+A cmap hit is not proof a glyph draws, and rendering it is the only test that
+counts. Drawing the mark depends on nothing the theme font happens to carry.
+
+Those three outlines are Apple's, not this repo's, so the licence on everything
+else here does not reach them and nothing here grants permission to reuse them.
+AirPods, AirPods Pro and AirPods Max are trademarks of Apple Inc., which does
+not sponsor or endorse any of this.
+
+A control verb is a write to the pods over Bluetooth and the daemon rewrites its
+file only once they answer, which is long enough that the click reads as dead.
+So a clicked row applies its value locally and holds it for four seconds;
+whichever lands first, the daemon's own state or the timeout, wins. A verb that
+changed nothing writes no file at all, which is why the timeout re-reads rather
+than trusting the hold.
 
 ## Notifications
 
@@ -586,10 +634,10 @@ silently — so those are worth an eye of your own.
 
 ## Not included
 
-- **Fourteen bar modules.** Audio, network, Bluetooth, tray, power, weather,
-  media, and the rest: specified above, not implemented. This file fixes the
-  palette, geometry, and glyph vocabulary so whatever implements them lands in
-  the right place.
+- **Six bar modules.** Weather, media, keyboard layout, system update, the
+  centre indicator row and Agents: specified above, not implemented. This file
+  fixes the palette, geometry, and glyph vocabulary so whatever implements them
+  lands in the right place.
 - **A lock screen drawn by the shell.** Omarchy's provides one; vanilla
   Quickshell does not. This setup uses hyprlock instead, themed to match — see
   [Lock screen](#lock-screen). Notifications are covered — see

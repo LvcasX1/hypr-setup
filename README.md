@@ -60,7 +60,7 @@ the OAuth token when you log in, and that file must never be tracked.
 | | |
 | --- | --- |
 | **Compositor** | Hyprland, configured in Lua — 5/10 gaps, 2px 45° gradient borders, 6px superellipse rounding, no blur or shadow |
-| **Bar** | Quickshell island bar — Arch menu, workspaces, clock, tray |
+| **Bar** | Quickshell island bar — Arch menu, workspaces, clock, tray, AirPods, Tailscale, Bluetooth, network, audio, brightness, power |
 | **Greeter** | SDDM on Wayland with the Solitude QML theme |
 | **Lock / idle** | hyprlock + hypridle, themed to match |
 | **Terminal** | Alacritty, with the palette as ANSI slots 0–15 so tmux and the prompt inherit it |
@@ -82,6 +82,7 @@ they share the helpers in `lib/common.sh` and a single sudo timestamp.
 | --- | --- |
 | **10-packages** | Installs `packages/pacman.txt`, builds `yay` if absent, then `packages/aur.txt` |
 | **15-checkouts** | Clones oh-my-zsh, Powerlevel10k, zsh-syntax-highlighting and deja, then builds the deja binary |
+| **16-librepods** | Clones and builds the librepods fork the bar's AirPods module reads |
 | **20-link** | Deploys every entry in `manifest.conf` into `$HOME` and `$XDG_CONFIG_HOME` |
 | **30-services** | Enables NetworkManager, iwd, bluetooth, power-profiles-daemon, fstrim, SDDM and the user units |
 | **40-sddm** | Installs the greeter theme under `/usr/share` and puts SDDM on Wayland |
@@ -130,7 +131,7 @@ install.sh            entry point
 manifest.conf         what gets deployed where
 lib/common.sh         logging, link/render, sudo handling
 packages/             pacman.txt, aur.txt
-steps/                the seven steps above
+steps/                the eight steps above
 
 home/                 dotfiles for $HOME — zsh, git, agents, ~/.local/bin
 config/               $XDG_CONFIG_HOME — nvim, tmux, yazi, ghostty, git, systemd
@@ -141,6 +142,57 @@ sddm/                 greeter theme, copied to /usr/share
 scripts/              standalone tools
 docs/design.md        the look, and why
 ```
+
+---
+
+## AirPods
+
+The bar's AirPods module — battery for each pod and the case, the listening
+modes, Conversation Awareness, One-Bud ANC, ear detection and case lid — is a
+port of [thisisgm/omarchy-pods](https://github.com/thisisgm/omarchy-pods) (MIT)
+into this shell's own components. The parsing lives in
+`desktop/quickshell/pods.js`, the mark in `desktop/quickshell/AirPodsIcon.qml`,
+and the module and its panel are in `shell.qml` next to Bluetooth.
+
+The mark is drawn rather than typed, in three product outlines picked from the
+model the daemon reports. They are Apple's outlines, taken from the upstream
+plugin, which took them from the chapter navigation on apple.com/airpods — not
+this repo's to license, and nothing here grants permission to reuse them.
+AirPods, AirPods Pro and AirPods Max are trademarks of Apple Inc., which does
+not sponsor or endorse any of this.
+
+None of it comes from BlueZ, which exposes no `org.bluez.Battery1` for AirPods.
+It comes from a daemon that speaks Apple's AAP protocol over L2CAP, and it has
+to be *that* daemon: the `librepods` AUR package writes no status file and its
+`librepods-ctl` carries only the four `noise:` verbs, so a panel reading it
+would stay blank. `steps/16-librepods.sh` clones
+[the fork](https://github.com/thisisgm/omarchy-pods/tree/main/daemon) at a
+pinned tag into `~/.local/src/omarchy-pods`, builds it into `~/.local`, and
+`30-services` enables the unit in `config/systemd/user`.
+
+```sh
+./install.sh --only 16                       # clone, build, install the daemon
+systemctl --user status librepods            # it should be running
+cat ~/.local/state/librepods/status.json     # one line of JSON when it is
+```
+
+The daemon writes that file on every change and removes it when it stops, so
+the bar polls nothing: the file appearing is the daemon starting, its absence
+is the daemon gone, and the module hides itself when there is nothing to say.
+Left click opens the panel, right click cycles the listening mode.
+
+If the AUR package is still installed, remove it — it puts a second `librepods`
+and `librepods-ctl` on the system and a pacman upgrade would quietly win:
+
+```sh
+sudo pacman -R librepods
+```
+
+`-R`, not `-Rns`: the package's dependencies are this build's dependencies too,
+and `-s` takes the ones nothing else pulls in — `qt6-connectivity` among them,
+which is `libQt6Bluetooth.so.6` and the reason the daemon would then exit 127.
+If that already happened, `sudo pacman -S --needed qt6-connectivity` puts it
+back; `10-packages` installs it on a fresh machine either way.
 
 ---
 
@@ -176,9 +228,11 @@ silently — so those are worth an eye of your own.
 
 ## Not included
 
-- **Fourteen bar modules.** Audio, network, Bluetooth, tray, power, weather,
-  media and the rest are specified in [docs/design.md](docs/design.md) but not
-  implemented. Expect a correct-looking bar with an empty right section.
+- **Six bar modules.** Weather, media, keyboard layout, system update, the
+  centre indicator row and Agents are specified in
+  [docs/design.md](docs/design.md) but not implemented. The rest of the right
+  section — tray, AirPods, Tailscale, Bluetooth, network, audio, brightness,
+  power — is there.
 - **Secrets.** Nothing credential-shaped is tracked — no SSH keys, no
   `gh` token, no Claude credentials. See [After the install](#after-the-install)
   for the three things you do by hand, and `.gitignore` for what is blocked.

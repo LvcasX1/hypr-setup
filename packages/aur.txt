@@ -3,6 +3,9 @@
 # yay itself is not here — it cannot install itself. 10-packages.sh builds it
 # from the AUR with makepkg first, which is why base-devel's pieces (gcc, make,
 # fakeroot, patch, pkgconf, debugedit) are in pacman.txt.
+#
+# librepods used to be here. The package publishes no status file, so the bar's
+# AirPods module would stay blank; steps/16-librepods.sh builds the fork that
+# does instead.
 
 zen-browser-bin
-librepods

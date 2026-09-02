@@ -20,6 +20,7 @@ import Quickshell.Services.Pipewire
 import Quickshell.Services.SystemTray
 import Quickshell.Services.UPower
 import Quickshell.Widgets
+import "pods.js" as Pods
 
 ShellRoot {
   id: shell
@@ -130,6 +131,233 @@ ShellRoot {
   property int    monWidth:  0             // physical pixels
   property int    monHeight: 0
   property real   monScale:  0
+
+  // ----------------------------------------------------------------- AirPods
+  //
+  // BlueZ has no org.bluez.Battery1 for AirPods, so per-pod battery, the
+  // listening modes and ear detection can only come from a daemon that speaks
+  // Apple's AAP protocol. librepods does; the packaged build publishes nothing
+  // a shell can read, so steps/16-librepods.sh builds the fork that does.
+  //
+  // It writes one line of JSON to $XDG_STATE_HOME/librepods/status.json on
+  // every change and removes the file when it quits, which is why nothing here
+  // polls: the file appearing is the daemon starting, its absence is the
+  // daemon gone.
+  readonly property string podsStatePath:
+    (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state"))
+    + "/librepods/status.json"
+
+  property bool   podsDaemon:    false     // the status file exists
+  property bool   podsConnected: false     // the AAP link, not the daemon
+  property string podsDevice:    ""        // the BlueZ alias
+  property string podsModel:     ""        // marketing name, once identified
+  property bool   podsProSeries: false
+  property bool   podsHeadset:   false     // AirPods Max: one battery, no case
+  property bool   podsHasOff:          true   // the Pro 3 dropped Off
+  property bool   podsHasNoiseControl: true   // AirPods 1, 2, 3 and plain 4 have no modes
+  property bool   podsHasAdaptive:     false
+  property bool   podsHasCA:           false  // Conversation Awareness
+  property bool   podsHasOneBud:       false
+  property int    podsNoiseMode:     Pods.NOISE_UNKNOWN
+  property int    podsAdaptiveLevel: 0      // 0-100, only while Adaptive is live
+  property bool   podsCA:            false
+  property bool   podsOneBud:        false
+  property int    podsEarDetection:  Pods.EAR_PAUSE_ONE_OUT
+  property int    podsLidState:      Pods.LID_UNKNOWN
+  property bool   podsSchemaUnsupported: false
+  property var    podsLeft:  Pods.defaultPod()
+  property var    podsRight: Pods.defaultPod()
+  property var    podsCase:    ({ level: Pods.LEVEL_UNKNOWN, charging: false })
+  property var    podsHeadsetBattery: ({ level: Pods.LEVEL_UNKNOWN, charging: false })
+  property string podsError:  ""           // a status file that would not parse
+  property string podsAction: ""           // a verb librepods-ctl rejected
+  property string podsCtl:    ""           // absolute path, from the probe
+
+  readonly property int podsLowPercent: 20
+
+  readonly property bool podsPresent: podsDaemon && podsConnected
+  // Battery keeps arriving over BLE while the audio link is down, so a closed
+  // case still has something to draw.
+  readonly property bool podsHaveBattery: podsDaemon && (podsHeadset
+    ? podsHeadsetBattery.level !== Pods.LEVEL_UNKNOWN
+    : (podsLeft.level  !== Pods.LEVEL_UNKNOWN
+       || podsRight.level !== Pods.LEVEL_UNKNOWN
+       || podsCase.level  !== Pods.LEVEL_UNKNOWN))
+  readonly property var podsModes:
+    Pods.availableModes(podsHasNoiseControl, podsHasOff, podsHasAdaptive)
+
+  // What the bar puts next to the glyph: the side that runs out first.
+  readonly property int podsBarLevel: {
+    if (podsHeadset) return podsHeadsetBattery.level
+    if (podsLeft.level === Pods.LEVEL_UNKNOWN) return podsRight.level
+    if (podsRight.level === Pods.LEVEL_UNKNOWN) return podsLeft.level
+    return Math.min(podsLeft.level, podsRight.level)
+  }
+  readonly property bool podsBarLow: podsBarLevel !== Pods.LEVEL_UNKNOWN
+    && podsBarLevel <= podsLowPercent
+
+  // A control verb is a write to the pods over Bluetooth, and the daemon only
+  // rewrites its file once they answer — a beat long enough that the click
+  // reads as dead. So the new value is applied here first and held, and
+  // whichever lands first, the daemon's own state or the timeout, wins.
+  property string podsPendingField: ""
+  property var    podsPendingValue: null
+  // One slot, not a queue: a verb sent while another is in flight replaces the
+  // waiting one rather than stacking, which is what a dragged slider produces.
+  property var    podsQueued: null
+  readonly property int podsSettleMs: 4000
+  readonly property int podsActionMs: 2200
+
+  function podsApplyLine(raw) {
+    const status = Pods.parseStatus(raw)
+    if (!status.ok) {
+      // A line we cannot read still proves the daemon is running and writing.
+      podsDaemon = true
+      podsConnected = false
+      podsSchemaUnsupported = status.schemaTooNew
+      podsError = status.lastError
+      return
+    }
+    podsDaemon = true
+    podsSchemaUnsupported = false
+    podsError = ""
+
+    podsConnected  = status.connected
+    podsDevice     = status.deviceName
+    podsModel      = status.modelName
+    podsProSeries  = status.isProSeries
+    podsHeadset    = status.isHeadset
+    podsHasOff          = status.supportsNoiseOff
+    podsHasNoiseControl = status.supportsNoiseControl
+    podsHasAdaptive     = status.supportsAdaptive
+    podsHasCA           = status.supportsConversationalAwareness
+    podsHasOneBud       = status.supportsOneBudANC
+    podsLeft            = status.left
+    podsRight           = status.right
+    podsCase            = status.caseBattery
+    podsHeadsetBattery  = status.headset
+    podsLidState        = status.lidState
+
+    podsNoiseMode     = podsSettle("podsNoiseMode",     status.noiseMode)
+    podsAdaptiveLevel = podsSettle("podsAdaptiveLevel", status.adaptiveNoiseLevel)
+    podsCA            = podsSettle("podsCA",            status.conversationalAwareness)
+    podsOneBud        = podsSettle("podsOneBud",        status.oneBudANC)
+    podsEarDetection  = podsSettle("podsEarDetection",  status.earDetectionBehavior)
+  }
+
+  // The daemon removes the file when it stops, so an absent file is a stopped
+  // daemon and not an error worth showing.
+  function podsGone() {
+    podsDaemon = false
+    podsConnected = false
+    podsSchemaUnsupported = false
+    podsError = ""
+  }
+
+  function podsSettle(field, reported) {
+    if (podsPendingField !== field) return reported
+    if (reported === podsPendingValue) { podsClearPending(); return reported }
+    return podsPendingValue
+  }
+
+  function podsClearPending() {
+    podsPendingField = ""
+    podsPendingValue = null
+    podsSettleTimer.stop()
+  }
+
+  function podsSend(verb, field, optimistic) {
+    if (verb === "" || podsCtl === "") return
+    podsPendingField = field
+    podsPendingValue = optimistic
+    shell[field] = optimistic
+    podsSettleTimer.restart()
+    if (podsCtlProc.running) {
+      podsQueued = { verb: verb, field: field, optimistic: optimistic }
+      return
+    }
+    podsCtlProc.command = [podsCtl, verb]
+    podsCtlProc.running = true
+  }
+
+  // Guards the bar's right click as much as the panel rows: a mode the device
+  // does not have is not sent at all.
+  function podsSetNoiseMode(mode) {
+    if (podsModes.indexOf(mode) < 0) return
+    podsSend(Pods.noiseModeVerb(mode), "podsNoiseMode", mode)
+  }
+
+  function podsCycleNoiseMode() {
+    if (!podsPresent || podsModes.length === 0) return
+    const at = podsModes.indexOf(podsNoiseMode)
+    // An unknown current mode has no next one, so start at the head.
+    podsSetNoiseMode(at < 0 ? podsModes[0] : podsModes[(at + 1) % podsModes.length])
+  }
+
+  function podsSetAdaptiveLevel(level) {
+    const clamped = Math.max(0, Math.min(100, Math.round(level)))
+    podsSend("adaptive:" + clamped, "podsAdaptiveLevel", clamped)
+  }
+
+  function podsSetCA(on) {
+    podsSend(on ? "ca:on" : "ca:off", "podsCA", on)
+  }
+
+  function podsSetOneBud(on) {
+    podsSend(on ? "onebud:on" : "onebud:off", "podsOneBud", on)
+  }
+
+  function podsCycleEarDetection() {
+    const next = (podsEarDetection + 1) % Pods.EAR_BEHAVIOR_COUNT
+    podsSend(Pods.earDetectionVerb(next), "podsEarDetection", next)
+  }
+
+  FileView {
+    id: podsState
+    path: shell.podsStatePath
+    watchChanges: true
+    printErrors: false
+    // text() is stale inside the change signal, so both paths go through reload.
+    onFileChanged: reload()
+    onLoaded: shell.podsApplyLine(text())
+    onLoadFailed: shell.podsGone()
+  }
+
+  Timer {
+    // Bounds the optimistic hold, and re-reads: a verb that changed nothing
+    // leaves the file untouched, so no watch fires to correct the display.
+    id: podsSettleTimer
+    interval: shell.podsSettleMs
+    onTriggered: { shell.podsClearPending(); podsState.reload() }
+  }
+
+  Timer {
+    id: podsActionTimer
+    interval: shell.podsActionMs
+    onTriggered: shell.podsAction = ""
+  }
+
+  Process {
+    id: podsCtlProc
+    stderr: StdioCollector { id: podsCtlErr; waitForEnd: true }
+    onExited: (code, status) => {
+      if (code !== 0) {
+        shell.podsClearPending()
+        podsState.reload()
+        shell.podsQueued = null
+        // Its own field with its own timer, or the next status read wipes it
+        // before it has been seen.
+        shell.podsAction = Pods.elideError(podsCtlErr.text
+          || "librepods-ctl rejected the command")
+        podsActionTimer.restart()
+      }
+      if (shell.podsQueued) {
+        const next = shell.podsQueued
+        shell.podsQueued = null
+        shell.podsSend(next.verb, next.field, next.optimistic)
+      }
+    }
+  }
 
   // ---------------------------------------------------------------- launcher
   // Omarchy v4 folded its launcher into the shell process for the same reason
@@ -554,6 +782,12 @@ ShellRoot {
       then echo "lid|awake"
       else echo "lid|suspend"
     fi
+    lp=""
+    for c in "$HOME/.local/bin/librepods-ctl" /usr/bin/librepods-ctl; do
+      [ -x "$c" ] && { lp=$c; break; }
+    done
+    [ -n "$lp" ] || lp=$(command -v librepods-ctl 2>/dev/null)
+    echo "podsctl|$lp"
     kb=-1
     for d in /sys/class/leds/*kbd_backlight/; do
       cur=$(cat "$d/brightness" 2>/dev/null); max=$(cat "$d/max_brightness" 2>/dev/null)
@@ -659,6 +893,8 @@ ShellRoot {
               shell.btPresent = f[1] === "yes"; break
             case "lid":
               shell.lidAwake = f[1] === "awake"; break
+            case "podsctl":
+              shell.podsCtl = f[1] || ""; break
             case "kbd":
               shell.kbdBacklight = parseInt(f[1]); break
             case "monitor":
@@ -675,7 +911,15 @@ ShellRoot {
 
   Timer {
     running: true; repeat: true; interval: 5000; triggeredOnStart: true
-    onTriggered: if (!probe.running) probe.running = true
+    onTriggered: {
+      if (!probe.running) probe.running = true
+      // A FileView watch survives its file being deleted and recreated, but it
+      // cannot attach to a file inside a directory that does not exist yet —
+      // and ~/.local/state/librepods is created by the daemon's first start,
+      // which on a fresh install is after the bar is already up. Retrying while
+      // the daemon looks absent costs one stat every five seconds.
+      if (!shell.podsDaemon) podsState.reload()
+    }
   }
 
   // PipeWire hands out node metadata only while something holds the node open.
@@ -737,9 +981,10 @@ ShellRoot {
         anchors.rightMargin: shell.islandEdgeMargin + shell.islandPadding
         spacing: 0
 
-        // README order, left to right. AirPods and Agents are not here — see
-        // the note above BluetoothStatus and README.md "Not included".
+        // README order, left to right. Agents is not here — see README.md
+        // "Not included".
         Tray {}
+        AirPods {}
         Tailscale {}
         BluetoothStatus {}
         Network {}
@@ -1537,25 +1782,45 @@ ShellRoot {
     property string title: ""
     property string status: ""
     property bool dimmed: false
+    // A drawn mark instead of the glyph, for a device the font cannot spell.
+    // Null everywhere but the AirPods panel, which draws Apple's outlines.
+    property Component mark: null
 
     Layout.fillWidth: true
-    implicitHeight: Math.max(heroGlyph.implicitHeight, heroLabels.implicitHeight)
+    implicitHeight: Math.max(heroMark.implicitHeight, heroLabels.implicitHeight)
 
-    Text {
-      id: heroGlyph
+    Item {
+      id: heroMark
       anchors.left: parent.left
       anchors.verticalCenter: parent.verticalCenter
-      text: hero.glyph
-      font.family: shell.fontFamily
-      font.pixelSize: shell.fontDisplay
-      color: shell.foreground
+      implicitWidth: hero.mark ? heroMarkLoader.implicitWidth : heroGlyph.implicitWidth
+      implicitHeight: hero.mark ? heroMarkLoader.implicitHeight : heroGlyph.implicitHeight
+      width: implicitWidth
+      height: implicitHeight
       opacity: hero.dimmed ? 0.5 : 1
-      renderType: Text.NativeRendering
+
+      Text {
+        id: heroGlyph
+        anchors.centerIn: parent
+        visible: !hero.mark
+        text: hero.glyph
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontDisplay
+        color: shell.foreground
+        renderType: Text.NativeRendering
+      }
+
+      Loader {
+        id: heroMarkLoader
+        anchors.centerIn: parent
+        active: !!hero.mark
+        sourceComponent: hero.mark
+      }
     }
 
     ColumnLayout {
       id: heroLabels
-      anchors.left: heroGlyph.right
+      anchors.left: heroMark.right
       anchors.leftMargin: 14
       anchors.verticalCenter: parent.verticalCenter
       spacing: 2
@@ -1797,6 +2062,118 @@ ShellRoot {
       anchors.fill: parent
       cursorShape: Qt.PointingHandCursor
       onClicked: row.clicked()
+    }
+  }
+
+  // One battery: a label, the same 4px trough the sliders use, the level, and
+  // what that battery is doing. The AirPods panel draws three of these.
+  component PodBattery: RowLayout {
+    id: pbRow
+    property string label: ""
+    property var pod: Pods.defaultPod()
+    property string meta: ""                 // overrides the pod's own state line
+
+    readonly property string metaText: meta !== "" ? meta : Pods.podMeta(pod)
+    // Charging is not low, however few percent are in it.
+    readonly property bool low: pod.level !== Pods.LEVEL_UNKNOWN
+      && pod.level <= shell.podsLowPercent && !pod.charging
+
+    Layout.fillWidth: true
+    spacing: 8
+
+    Text {
+      Layout.preferredWidth: 42
+      text: pbRow.label
+      font.family: shell.fontFamily
+      font.pixelSize: shell.fontBodySmall
+      color: shell.foreground
+      opacity: 0.6
+      renderType: Text.NativeRendering
+    }
+
+    Rectangle {
+      id: pbTrack
+      Layout.fillWidth: true
+      Layout.alignment: Qt.AlignVCenter
+      implicitHeight: 4
+      radius: 2
+      color: shell.selection
+
+      Rectangle {
+        width: pbTrack.width * Pods.levelFraction(pbRow.pod.level)
+        height: parent.height
+        radius: parent.radius
+        color: pbRow.low ? shell.urgent : shell.foreground
+      }
+    }
+
+    Text {
+      Layout.preferredWidth: 34
+      text: Pods.levelText(pbRow.pod.level)
+      horizontalAlignment: Text.AlignRight
+      font.family: shell.fontFamily
+      font.pixelSize: shell.fontBodySmall
+      color: shell.foreground
+      renderType: Text.NativeRendering
+    }
+
+    Text {
+      Layout.preferredWidth: 54
+      text: pbRow.metaText
+      elide: Text.ElideRight
+      font.family: shell.fontFamily
+      font.pixelSize: shell.fontCaption
+      color: shell.muted
+      renderType: Text.NativeRendering
+    }
+  }
+
+  // A switch with a caption under its label, for the settings that need a line
+  // of explanation next to them rather than a bare name.
+  component PanelToggleRow: Item {
+    id: tgRow
+    property string label: ""
+    property string caption: ""
+    property bool on: false
+    signal toggled()
+
+    Layout.fillWidth: true
+    implicitHeight: Math.max(tgLabels.implicitHeight, tgSwitch.implicitHeight)
+
+    ColumnLayout {
+      id: tgLabels
+      anchors.left: parent.left
+      anchors.right: tgSwitch.left
+      anchors.rightMargin: 10
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: 2
+
+      Text {
+        Layout.fillWidth: true
+        text: tgRow.label
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontBodySmall
+        color: shell.foreground
+        renderType: Text.NativeRendering
+      }
+      Text {
+        Layout.fillWidth: true
+        visible: tgRow.caption !== ""
+        text: tgRow.caption
+        wrapMode: Text.WordWrap
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontCaption
+        color: shell.muted
+        renderType: Text.NativeRendering
+      }
+    }
+
+    ToggleSwitch {
+      id: tgSwitch
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      on: tgRow.on
+      onToggled: tgRow.toggled()
     }
   }
 
@@ -2275,6 +2652,255 @@ ShellRoot {
 
   // Hidden unless a tailnet exists, which is how Omarchy treats it: an optional
   // service widget, not a permanently dark icon.
+  // AirPods. Ported from thisisgm/omarchy-pods v1.3.6 (MIT) into this shell's
+  // own components — the state file, the verbs and which control belongs to
+  // which model are that plugin's work, the drawing is this bar's.
+  //
+  // It sits next to the Bluetooth module rather than inside it because BlueZ
+  // cannot see any of this: no per-pod battery, no listening mode, no ear
+  // detection. Bluetooth shows the link, this shows the device.
+  component AirPods: Item {
+    id: podsMod
+
+    // The daemon names the family, so the mark is the shape of the device that
+    // is actually connected.
+    readonly property string variant: shell.podsHeadset ? "max"
+      : (shell.podsProSeries ? "pro" : "buds")
+    readonly property color tint: shell.podsBarLow ? shell.urgent : shell.foreground
+
+    readonly property string title: shell.podsModel !== "" ? shell.podsModel
+      : (shell.podsDevice !== "" ? shell.podsDevice : "AirPods")
+    readonly property string statusLine: {
+      if (!shell.podsDaemon) return "librepods is not running"
+      if (shell.podsSchemaUnsupported) return "unsupported status schema"
+      if (!shell.podsConnected) return "not connected"
+      if (shell.podsModes.length === 0) return "connected"
+      return Pods.noiseModeName(shell.podsNoiseMode).toLowerCase()
+    }
+
+    // Gone entirely rather than sitting in the bar with nothing to say. The
+    // case still reports battery over BLE with the pods stowed, so the module
+    // survives an unpaired-but-charging state and only leaves when the daemon
+    // has nothing at all.
+    visible: shell.podsPresent || shell.podsHaveBattery
+    Layout.preferredHeight: shell.barSize
+    Layout.leftMargin: shell.iconGap
+    Layout.rightMargin: shell.iconGap
+    opacity: shell.podsPresent ? 1 : 0.5
+    // The mark is drawn rather than typed, so this module is a row of two items
+    // where the others are one Text. The Item wraps them, because a MouseArea
+    // filling a RowLayout is an item the layout would try to manage.
+    implicitWidth: podsRow.implicitWidth
+    implicitHeight: shell.barSize
+
+    RowLayout {
+      id: podsRow
+      anchors.fill: parent
+      spacing: 5
+
+      AirPodsIcon {
+        Layout.alignment: Qt.AlignVCenter
+        // A pair of buds is wider than it is tall, so it needs a size above the
+        // one the glyph modules take to carry the same row.
+        iconSize: shell.iconSize + 2
+        color: podsMod.tint
+        variant: podsMod.variant
+      }
+
+      Text {
+        Layout.alignment: Qt.AlignVCenter
+        visible: shell.podsBarLevel !== Pods.LEVEL_UNKNOWN
+        text: shell.podsBarLevel + "%"
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontSize
+        color: podsMod.tint
+        verticalAlignment: Text.AlignVCenter
+        renderType: Text.NativeRendering
+      }
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      acceptedButtons: Qt.LeftButton | Qt.RightButton
+      cursorShape: Qt.PointingHandCursor
+      onClicked: mouse => {
+        // Right click walks the listening modes without opening anything,
+        // which is the one control worth reaching without looking.
+        if (mouse.button === Qt.RightButton) shell.podsCycleNoiseMode()
+        else shell.togglePanel("airpods")
+      }
+    }
+
+    PopupWindow {
+      id: podsPop
+      visible: shell.openPanel === "airpods"
+      grabFocus: true                       // dismiss on any outside click
+      onClosed: shell.notePanelClosed()
+      color: "transparent"
+      implicitWidth: 380
+      implicitHeight: Math.min(podsCol.implicitHeight + 34, 560)
+      anchor.item: podsMod
+      anchor.rect: shell.floatPanels
+        ? shell.centerRect(podsMod, podsPop.implicitWidth, podsPop.implicitHeight)
+        : Qt.rect(0, 0, podsMod.width, podsMod.height)
+      anchor.edges:   shell.floatPanels ? (Edges.Top | Edges.Left)
+                                          : Edges.Bottom
+      anchor.gravity: shell.floatPanels ? (Edges.Bottom | Edges.Right)
+                                          : Edges.Bottom
+
+      // A verb that changed nothing writes no file, so opening the panel asks
+      // the current state rather than trusting what the last write left.
+      onVisibleChanged: if (visible) podsState.reload()
+
+      // Three capabilities, not one: an AirPods Max has Conversation Awareness
+      // and no second bud, so One-Bud ANC has nothing to hold.
+      readonly property bool modesVisible: shell.podsPresent && shell.podsModes.length > 0
+      readonly property bool adaptiveVisible: shell.podsPresent && shell.podsHasAdaptive
+        && shell.podsNoiseMode === Pods.NOISE_ADAPTIVE
+      readonly property bool caVisible: shell.podsPresent && shell.podsHasCA
+      readonly property bool oneBudVisible: shell.podsPresent && shell.podsHasOneBud
+      readonly property string lidLabel: Pods.lidText(shell.podsLidState)
+
+      PanelFrame {}
+
+      ColumnLayout {
+        id: podsCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.topMargin: 20
+        anchors.leftMargin: 14
+        anchors.rightMargin: 14
+        spacing: 14
+
+        PanelHero {
+          mark: Component {
+            AirPodsIcon {
+              iconSize: shell.fontDisplay
+              color: shell.foreground
+              variant: podsMod.variant
+            }
+          }
+          title: podsMod.title
+          status: podsMod.statusLine
+          dimmed: !shell.podsPresent
+        }
+
+        // A rejected verb gets its own line: the status file it did not change
+        // would otherwise be the only answer, which is no answer.
+        PanelEmpty {
+          visible: shell.podsAction !== "" || (shell.podsError !== "" && shell.podsDaemon)
+          text: shell.podsAction !== "" ? shell.podsAction : shell.podsError
+          color: shell.urgent
+        }
+        PanelEmpty {
+          visible: shell.podsDaemon && shell.podsCtl === ""
+          text: "librepods-ctl is not installed, so the controls below are read-only."
+          color: shell.urgent
+        }
+
+        PanelSeparator { visible: shell.podsHaveBattery }
+
+        PanelSectionHeader { visible: shell.podsHaveBattery; text: "Battery" }
+
+        ColumnLayout {
+          visible: shell.podsHaveBattery
+          Layout.fillWidth: true
+          spacing: 6
+
+          // A Max carries one battery and no case, so the pod trio would draw
+          // two dashes and a case that does not exist.
+          PodBattery {
+            visible: shell.podsHeadset
+            label: "Phones"
+            pod: ({ level: shell.podsHeadsetBattery.level,
+                    charging: shell.podsHeadsetBattery.charging, inEar: false })
+          }
+          PodBattery { visible: !shell.podsHeadset; label: "Left";  pod: shell.podsLeft }
+          PodBattery { visible: !shell.podsHeadset; label: "Right"; pod: shell.podsRight }
+          PodBattery {
+            visible: !shell.podsHeadset
+            label: "Case"
+            pod: ({ level: shell.podsCase.level,
+                    charging: shell.podsCase.charging, inEar: false })
+            // Lid state comes from BLE advertisements the daemon stops
+            // listening to while the control link is up, so it holds its last
+            // value rather than going stale-blank.
+            meta: podsPop.lidLabel
+          }
+        }
+
+        PanelSeparator { visible: podsPop.modesVisible }
+
+        PanelSectionHeader { visible: podsPop.modesVisible; text: "Listening mode" }
+
+        // Only the modes this device has: the daemon says, so an AirPods Pro 3
+        // gets no Off row and an AirPods 3 gets no section at all.
+        Repeater {
+          model: podsPop.modesVisible ? shell.podsModes : []
+
+          PanelRow {
+            required property var modelData
+            text: Pods.noiseModeName(modelData)
+            // md-check, the one mark measured to render in this font.
+            trailing: shell.podsNoiseMode === modelData ? "󰄬" : ""
+            current: shell.podsNoiseMode === modelData
+            onClicked: shell.podsSetNoiseMode(modelData)
+          }
+        }
+
+        // Adaptive is a range, not a switch, and it means nothing in the other
+        // three modes — hence a slider that appears with the mode.
+        ColumnLayout {
+          visible: podsPop.adaptiveVisible
+          Layout.fillWidth: true
+          spacing: 6
+
+          PanelKV { key: "Noise level"; value: shell.podsAdaptiveLevel + "%" }
+          PanelSlider {
+            value: shell.podsAdaptiveLevel / 100
+            onMoved: v => shell.podsSetAdaptiveLevel(v * 100)
+          }
+        }
+
+        PanelSeparator { visible: podsPop.caVisible || podsPop.oneBudVisible }
+
+        PanelToggleRow {
+          visible: podsPop.caVisible
+          label: "Conversation Awareness"
+          caption: "Lower the volume when you start talking"
+          on: shell.podsCA
+          onToggled: shell.podsSetCA(!shell.podsCA)
+        }
+
+        PanelToggleRow {
+          visible: podsPop.oneBudVisible
+          label: "One-Bud ANC"
+          caption: "Keep noise cancellation on with one pod in"
+          on: shell.podsOneBud
+          onToggled: shell.podsSetOneBud(!shell.podsOneBud)
+        }
+
+        PanelSeparator { visible: shell.podsPresent }
+
+        PanelRow {
+          visible: shell.podsPresent
+          text: "Ear detection"
+          trailing: Pods.earDetectionName(shell.podsEarDetection)
+          current: true
+          onClicked: shell.podsCycleEarDetection()
+        }
+
+        PanelEmpty {
+          visible: !shell.podsPresent && !shell.podsHaveBattery && !shell.podsSchemaUnsupported
+          text: shell.podsDaemon
+            ? "Open the case or connect your AirPods to see battery and listening controls."
+            : "Start librepods to see battery and listening controls."
+        }
+      }
+    }
+  }
+
   component Tailscale: Text {
     visible: shell.tailscaleState !== "absent"
     Layout.preferredHeight: shell.barSize

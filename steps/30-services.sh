@@ -16,8 +16,8 @@ USER_UNITS=(
     hypridle.service             # idle -> lock; config in desktop/hypr
 )
 
-# librepods only exists once its AUR package is in; skip quietly otherwise.
-pacman -Qq librepods >/dev/null 2>&1 && USER_UNITS+=(librepods.service)
+# librepods only exists once 16-librepods has built it; skip quietly otherwise.
+[ -x "$HOME/.local/bin/librepods" ] && USER_UNITS+=(librepods.service)
 
 if ! have_cmd systemctl; then
     warn "no systemd — skipping"

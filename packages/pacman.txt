@@ -49,6 +49,14 @@ grim
 slurp
 brightnessctl
 
+# ------------------------------------------------------------------ airpods
+# steps/16-librepods.sh compiles the librepods fork against these. cmake,
+# pkgconf, qt6-tools and libpulse are already listed above; ninja is only the
+# faster generator, and the step falls back to make without it.
+ninja
+qt6-connectivity
+qt6-declarative
+
 # ----------------------------------------------------------------- login (sddm)
 # weston is not optional: the greeter is configured DisplayServer=wayland and
 # weston is the compositor it runs under. Without it SDDM falls back to X11.

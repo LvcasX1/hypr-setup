@@ -1,6 +1,8 @@
 [Unit]
-Description=LibrePods - AirPods tray daemon
-Documentation=https://github.com/kavishdevar/librepods
+Description=LibrePods — AirPods daemon, battery and listening controls
+Documentation=https://github.com/thisisgm/omarchy-pods
+# The AAP link needs BlueZ and a session bus, both of which arrive with the
+# graphical session.
 PartOf=graphical-session.target
 After=graphical-session.target
 # Bluetooth/BlueZ may not be ready right at login; keep retrying without
@@ -11,10 +13,46 @@ StartLimitIntervalSec=120
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/librepods --hide
+# Qt enables category debug output by default, and the BLE advertisement line
+# fires several times a second.
+Environment=QT_LOGGING_RULES=openpods.debug=false
+# The fork built by steps/16-librepods.sh, not the AUR package: only this build
+# publishes the status file the bar's AirPods module reads.
+ExecStart=%h/.local/bin/librepods --headless
 Restart=on-failure
 RestartSec=5
 Slice=app.slice
+
+# The status file carries the AirPods identity, so nothing the daemon creates
+# is world-readable.
+UMask=0077
+# systemd bind-mounts these two writable, which is what carves them out of the
+# read-only home below.
+StateDirectory=librepods
+StateDirectoryMode=0700
+ConfigurationDirectory=AirPodsTrayApp
+ConfigurationDirectoryMode=0700
+ProtectSystem=strict
+# strict leaves /home, /root and /run/user to ProtectHome, so home needs this.
+ProtectHome=read-only
+# ProtectHome takes /run/user too, and the control socket has to live there.
+ReadWritePaths=%t
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# BlueZ takes AF_BLUETOOTH, the HCI address-type probe takes AF_NETLINK, and
+# everything else here is a local socket.
+RestrictAddressFamilies=AF_UNIX AF_BLUETOOTH AF_NETLINK
 
 [Install]
 WantedBy=graphical-session.target

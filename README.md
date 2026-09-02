@@ -38,6 +38,23 @@ owned by root.
 
 ---
 
+## After the install
+
+Everything above is config. These three are credentials, so they are
+deliberately not in the repo and have to be done once by hand:
+
+```sh
+ssh-keygen -t ed25519 -C "you@example.com"   # then add the pubkey to GitHub
+gh auth login                                # writes ~/.config/gh/hosts.yml
+claude                                       # prompts to sign in on first run
+```
+
+`gh` needs no config from here. Its `config.yml` is stock — the only setting
+that matters, `git_protocol`, is written per-host into `hosts.yml` alongside
+the OAuth token when you log in, and that file must never be tracked.
+
+---
+
 ## What you get
 
 | | |
@@ -162,6 +179,7 @@ silently — so those are worth an eye of your own.
 - **Fourteen bar modules.** Audio, network, Bluetooth, tray, power, weather,
   media and the rest are specified in [docs/design.md](docs/design.md) but not
   implemented. Expect a correct-looking bar with an empty right section.
-- **Secrets.** Nothing credential-shaped is tracked — no tokens, keys or
-  `hosts.yml`. See `.gitignore`.
+- **Secrets.** Nothing credential-shaped is tracked — no SSH keys, no
+  `gh` token, no Claude credentials. See [After the install](#after-the-install)
+  for the three things you do by hand, and `.gitignore` for what is blocked.
 - **The full keybinding set.** Only the subset that needs no Omarchy binary.

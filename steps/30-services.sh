@@ -9,6 +9,7 @@ SYSTEM_UNITS=(
     bluetooth.service
     power-profiles-daemon.service
     fstrim.timer
+    tailscaled.service           # the bar's Tailscale module talks to this
     sddm.service                 # display manager — starts on next boot
 )
 
@@ -18,6 +19,10 @@ USER_UNITS=(
 
 # librepods only exists once 16-librepods has built it; skip quietly otherwise.
 [ -x "$HOME/.local/bin/librepods" ] && USER_UNITS+=(librepods.service)
+
+# Taildrop receiver. The unit is ConditionPathExists on the CLI, so it costs
+# nothing on a machine where the tailscale package was skipped.
+have_cmd tailscale && USER_UNITS+=(tailscale-receive.service)
 
 if ! have_cmd systemctl; then
     warn "no systemd — skipping"

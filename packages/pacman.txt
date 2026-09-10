@@ -78,6 +78,10 @@ networkmanager
 iwd
 bluez
 bluez-utils
+# tailscaled, for the bar's Tailscale module. Installing it connects nothing:
+# the daemon idles until `tailscale up` logs the machine into a tailnet, which
+# the panel's switch does.
+tailscale
 
 # ------------------------------------------------------------------ graphics
 intel-media-driver

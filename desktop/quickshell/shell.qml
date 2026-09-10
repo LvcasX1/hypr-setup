@@ -21,6 +21,7 @@ import Quickshell.Services.SystemTray
 import Quickshell.Services.UPower
 import Quickshell.Widgets
 import "pods.js" as Pods
+import "tailscale.js" as Ts
 
 ShellRoot {
   id: shell
@@ -75,12 +76,15 @@ ShellRoot {
   // The rest is one shell probe, because Quickshell.Networking speaks
   // NetworkManager and nothing else ("Network will not work. Could not find an
   // available backend"). This machine runs iwd + systemd-networkd, so the link
-  // is read from /proc/net/wireless and /sys/class/net instead. Backlight and
-  // Tailscale ride along in the same poll rather than paying for two more.
+  // is read from /proc/net/wireless and /sys/class/net instead. Backlight rides
+  // along in the same poll rather than paying for another.
+  //
+  // Tailscale used to ride along too, as one up/down/absent field. It has its
+  // own service now — see TailscaleService below — because the panel needs the
+  // whole of `tailscale status --json`, not a summary.
   property string netKind:      "off"      // wifi | ethernet | off
   property int    netStrength:  0          // 0-100, wifi only
   property int    backlight:    -1         // 0-100, -1 = no backlight device
-  property string tailscaleState: "absent" // up | down | absent (absent hides)
   property bool   haveBrightnessctl: false // slider is inert without it
   property bool   haveHyprlock: false      // System > Lock hides without it
   property bool   btPresent: false         // /sys/class/bluetooth has an hciN
@@ -770,9 +774,6 @@ ShellRoot {
       if [ -n "$cur" ] && [ -n "$max" ] && [ "$max" -gt 0 ]; then b=$(( cur * 100 / max )); break; fi
     done
     echo "backlight|$b"
-    if command -v tailscale >/dev/null 2>&1; then
-      tailscale status >/dev/null 2>&1 && echo "tailscale|up" || echo "tailscale|down"
-    else echo "tailscale|absent"; fi
     command -v brightnessctl >/dev/null 2>&1 && echo "bctl|yes" || echo "bctl|no"
     command -v hyprlock >/dev/null 2>&1 && echo "hyprlock|yes" || echo "hyprlock|no"
     ls /sys/class/bluetooth 2>/dev/null | grep -q . && echo "bt|yes" || echo "bt|no"
@@ -883,8 +884,6 @@ ShellRoot {
               shell.netKind = f[1]; shell.netStrength = parseInt(f[2]); break
             case "backlight":
               shell.backlight = parseInt(f[1]); break
-            case "tailscale":
-              shell.tailscaleState = f[1]; break
             case "bctl":
               shell.haveBrightnessctl = f[1] === "yes"; break
             case "hyprlock":
@@ -925,6 +924,21 @@ ShellRoot {
   // PipeWire hands out node metadata only while something holds the node open.
   // Without this the sink's volume and muted properties never populate.
   PwObjectTracker { objects: [Pipewire.defaultAudioSink] }
+
+  // Live from startup rather than from the first time the panel opens: the bar
+  // icon reports the tailnet either way. Defined further down, with its module.
+  TailscaleService { id: tailscale }
+
+  // Omarchy's omarchy.tailscale IPC, minus the open/close/toggle verbs the
+  // `panel` handler above already covers for every module.
+  IpcHandler {
+    target: "tailscale"
+    function refresh(): string { tailscale.refresh(true);     return "ok" }
+    function up(): string      { tailscale.loginOrUp();       return "ok" }
+    function down(): string    { tailscale.down();            return "ok" }
+    function toggle(): string  { tailscale.toggleTailscale(); return "ok" }
+    function status(): string  { return tailscale.statusText }
+  }
 
   Variants {
     model: Quickshell.screens
@@ -1782,6 +1796,9 @@ ShellRoot {
     property string title: ""
     property string status: ""
     property bool dimmed: false
+    // Lets a panel cross-fade the status line without reaching inside. Only the
+    // Tailscale panel does, to rotate its patter.
+    property real statusOpacity: 1
     // A drawn mark instead of the glyph, for a device the font cannot spell.
     // Null everywhere but the AirPods panel, which draws Apple's outlines.
     property Component mark: null
@@ -1835,6 +1852,7 @@ ShellRoot {
       }
       Text {
         visible: hero.status !== ""
+        opacity: hero.statusOpacity
         text: hero.status.toUpperCase()
         font.family: shell.fontFamily
         font.pixelSize: shell.fontCaption
@@ -2901,18 +2919,1874 @@ ShellRoot {
     }
   }
 
-  component Tailscale: Text {
-    visible: shell.tailscaleState !== "absent"
+  // ==========================================================================
+  // Tailscale
+  //
+  // A port of basecamp/omarchy's first-party omarchy.tailscale plugin (MIT):
+  // shell/plugins/panels/tailscale/{Model.js,Service.qml,Panel.qml,
+  // TailscaleIcon.qml}. Upstream splits it four ways because Omarchy loads it
+  // as a plugin with its own manifest; here the model is tailscale.js and the
+  // mark is TailscaleIcon.qml — the same split pods.js and AirPodsIcon.qml
+  // already use — and the service and panel are inline components like every
+  // other module in this file.
+  //
+  // Everything upstream does is here: the status poll and its watchdog, the
+  // optimistic toggle, connection (account) switching, exit nodes including
+  // Mullvad regions with a searchable picker, machine browsing, the per-machine
+  // copy menu, Taildrop send, operator authorization, and the keyboard map
+  // (j/k or arrows, enter/space, c/n/d/s, t, r, esc).
+  //
+  // Three Omarchy commands have no counterpart on this machine and are replaced
+  // rather than ported: omarchy-launch-browser becomes xdg-open,
+  // omarchy-tailscale-send becomes ~/.local/bin/tailscale-send, and Omarchy's
+  // plugin settings store — which upstream uses to remember recently used
+  // Mullvad regions — becomes the state file below.
+  //
+  // The service is a root-level object rather than something the module owns,
+  // like the other data sources up top: the bar icon needs it live whether or
+  // not the panel has ever been opened, and the IPC handler needs to reach it.
+  // ==========================================================================
+
+  readonly property string tailscaleStatePath:
+    (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state"))
+    + "/solitude/tailscale.json"
+
+  component TailscaleService: Item {
+    id: ts
+
+    property bool   installed: false
+    property bool   running: false
+    property bool   needsLogin: false
+    // The toggle flips the icon before tailscaled has caught up: -1 is "no
+    // pending intent, believe the poll", 0 and 1 are the state just asked for.
+    // Cleared as soon as reality agrees, or the command fails.
+    property int    _desired: -1
+    readonly property bool active: _desired === -1 ? running : (_desired === 1)
+    property bool   refreshing: false
+    property string backendState: "Unknown"
+    property string statusText: "Checking…"
+    property string selfName: ""
+    property string selfDnsName: ""
+    property string selfIp: ""
+    property string selfUserId: ""
+    property bool   fileSharing: false
+    property string authUrl: ""
+    property var    peers: []
+    property var    exitNodes: []
+    property var    tailnetExitNodes: []
+    property var    mullvadExitNodes: []
+    property var    mullvadRegions: []
+    property var    accounts: []
+    property string selectedAccountId: ""
+    property string selectedAccountLabel: ""
+    property string switchingAccountId: ""
+    property string settingExitNodeId: ""
+    property bool   accountsAccessDenied: false
+    property string actionStatus: ""
+    property string lastError: ""
+    // Upstream exposes this as a plugin setting; nothing here has a settings UI
+    // to change it from, so it is the schema's default.
+    readonly property int refreshIntervalSec: 30
+
+    readonly property bool busy: whichProcess.running || statusProcess.running
+      || mullvadExitNodesProcess.running || accountsProcess.running
+      || actionProcess.running || loginProcess.running || switchProcess.running
+      || operatorProcess.running || exitNodeProcess.running
+    readonly property string userName: Quickshell.env("USER") || Quickshell.env("LOGNAME") || ""
+
+    // Recently chosen Mullvad regions, newest first, at most five.
+    property var recentMullvadRegions: []
+
+    property string _statusOutput: ""
+    property string _statusError: ""
+    property string _accountsOutput: ""
+    property string _accountsError: ""
+    property string _mullvadExitNodesOutput: ""
+    property string _mullvadExitNodesError: ""
+    property string _actionOutput: ""
+    property string _actionError: ""
+    property string _loginOutput: ""
+    property string _loginError: ""
+    property bool   _loginInProgress: false
+    property bool   _loginUrlOpened: false
+    property string _preLoginAuthUrl: ""
+    property double _lastAccountsRefreshMs: 0
+    property string _switchOutput: ""
+    property string _switchError: ""
+    property string _exitNodeOutput: ""
+    property string _exitNodeError: ""
+    property string _operatorOutput: ""
+    property string _operatorError: ""
+
+    // ---- model passthroughs ------------------------------------------------
+    function filterIPv4(ips)                  { return Ts.filterIPv4(ips) }
+    function cleanDnsName(name)               { return Ts.cleanDnsName(name) }
+    function displayHostName(host, dns)       { return Ts.displayHostName(host, dns) }
+    function osIcon(os)                       { return Ts.osIcon(os) }
+    function accountLabel(account)            { return Ts.accountLabel(account) }
+
+    // ---- clipboard ---------------------------------------------------------
+    // The text goes in as an argument rather than inside the script, so a
+    // machine name with a quote in it cannot end up as shell syntax.
+    function copyToClipboard(value) {
+      const text = String(value || "")
+      if (text === "") return
+      Quickshell.execDetached(["sh", "-c", 'printf %s "$1" | wl-copy', "sh", text])
+    }
+
+    function copyPeerIp(peer) {
+      if (!peer) return
+      const ips = Ts.filterIPv4(peer.TailscaleIPs || [])
+      copyToClipboard(ips.length > 0 ? ips[0] : "")
+    }
+
+    function copyPeerName(peer) {
+      if (!peer) return
+      copyToClipboard(Ts.displayHostName(peer.HostName, peer.DNSName))
+    }
+
+    function copyPeerDnsName(peer) {
+      if (!peer) return
+      copyToClipboard(Ts.cleanDnsName(peer.DNSName))
+    }
+
+    function peerAddress(peer) {
+      if (!peer) return ""
+      if (peer.DNSName) return Ts.cleanDnsName(peer.DNSName)
+      if (peer.HostName) return String(peer.HostName)
+      const ips = Ts.filterIPv4(peer.TailscaleIPs || [])
+      return ips.length > 0 ? ips[0] : ""
+    }
+
+    // ---- taildrop ----------------------------------------------------------
+    function canSendFiles(peer) {
+      if (!fileSharing || !running || !peer) return false
+      return Ts.isTaildropTarget(peer, selfUserId)
+    }
+
+    // By absolute path, not by name: quickshell is started by the compositor
+    // rather than by a login shell, and ~/.local/bin is not reliably on the
+    // PATH it inherits — the same reason the probe hunts for librepods-ctl.
+    readonly property string sendCommand:
+      (Quickshell.env("HOME") || "") + "/.local/bin/tailscale-send"
+
+    function sendFile(peer) {
+      if (!canSendFiles(peer)) return
+      const target = peerAddress(peer)
+      if (target === "") return
+      Quickshell.execDetached([sendCommand, target])
+    }
+
+    // ---- polling -----------------------------------------------------------
+    function refresh(forceAccounts) {
+      if (installed) {
+        refreshStatusAndAccounts(forceAccounts === true)
+        return
+      }
+      if (!whichProcess.running) {
+        refreshing = true
+        // Upstream runs `which`. Arch has no such binary — it is a zsh builtin
+        // and nothing else — so this is the POSIX spelling, which also costs
+        // nothing extra: sh is already the probe script's interpreter.
+        whichProcess.command = ["sh", "-c", "command -v tailscale"]
+        whichProcess.running = true
+      }
+    }
+
+    function refreshStatusAndAccounts(forceAccounts) {
+      if (!installed) return
+      let launched = false
+      if (!statusProcess.running) {
+        _statusOutput = ""
+        _statusError = ""
+        refreshing = true
+        statusProcess.command = ["tailscale", "status", "--json"]
+        statusProcess.running = true
+        launched = true
+      }
+      if (!mullvadExitNodesProcess.running) {
+        _mullvadExitNodesOutput = ""
+        _mullvadExitNodesError = ""
+        mullvadExitNodesProcess.command = ["tailscale", "exit-node", "list"]
+        mullvadExitNodesProcess.running = true
+        launched = true
+      }
+      const now = Date.now()
+      const shouldRefreshAccounts = forceAccounts === true || accounts.length === 0
+        || now - _lastAccountsRefreshMs > 60000
+      if (shouldRefreshAccounts && !accountsProcess.running) {
+        _accountsOutput = ""
+        _accountsError = ""
+        _lastAccountsRefreshMs = now
+        accountsProcess.command = ["tailscale", "switch", "--list", "--json"]
+        accountsProcess.running = true
+        launched = true
+      }
+      // Arm on the launch that needs watching and leave it alone after that.
+      // Restarting it every refresh pushes the deadline out ahead of a hung
+      // process forever once the refresh interval is shorter than the timeout.
+      if (launched && !pollWatchdog.running) pollWatchdog.start()
+    }
+
+    function elideStatus(text) {
+      const value = String(text || "").replace(/\s+/g, " ").trim()
+      return value.length > 140 ? value.substring(0, 137) + "…" : value
+    }
+
+    function resetUnavailable(message) {
+      running = false
+      needsLogin = false
+      _desired = -1
+      backendState = "Unavailable"
+      statusText = message
+      selfName = ""
+      selfDnsName = ""
+      selfIp = ""
+      selfUserId = ""
+      fileSharing = false
+      authUrl = ""
+      peers = []
+      exitNodes = []
+      tailnetExitNodes = []
+      mullvadExitNodes = []
+      mullvadRegions = []
+      accounts = []
+      selectedAccountId = ""
+      selectedAccountLabel = ""
+      switchingAccountId = ""
+      settingExitNodeId = ""
+      accountsAccessDenied = false
+    }
+
+    function parseStatus(raw) {
+      const parsed = Ts.parseStatus(raw)
+      if (!parsed.ok) {
+        resetUnavailable(parsed.message || "Status error")
+        lastError = parsed.error || "Failed to parse tailscale status"
+        console.warn("tailscale", lastError)
+        return
+      }
+      if (parsed.unavailable) {
+        resetUnavailable(parsed.message || "Disconnected")
+        return
+      }
+
+      backendState = parsed.backendState
+      running = parsed.running
+      // Reality caught up to the pending toggle — stop overriding.
+      if (_desired !== -1 && running === (_desired === 1)) _desired = -1
+      needsLogin = parsed.needsLogin
+      authUrl = parsed.authUrl
+      if (needsLogin && _loginInProgress && !_loginUrlOpened && authUrl !== ""
+          && authUrl !== _preLoginAuthUrl) openAuthUrlFrom(authUrl, false)
+      selfName = parsed.selfName
+      selfDnsName = parsed.selfDnsName
+      selfIp = parsed.selfIp
+      selfUserId = parsed.selfUserId
+      fileSharing = parsed.fileSharing
+      peers = parsed.running ? parsed.peers : []
+      tailnetExitNodes = parsed.running ? parsed.exitNodes : []
+      exitNodes = parsed.running ? tailnetExitNodes.concat(mullvadRegions) : []
+
+      if (needsLogin) statusText = "Needs login"
+      else if (running) {
+        statusText = "Connected"
+        _loginInProgress = false
+        _loginUrlOpened = false
+        _preLoginAuthUrl = ""
+        loginTimeoutTimer.stop()
+      } else if (backendState === "Stopped") {
+        statusText = "Disconnected"
+      } else {
+        statusText = backendState
+      }
+      lastError = ""
+    }
+
+    function parseAccounts(raw) {
+      const parsed = Ts.parseAccounts(raw)
+      accounts = parsed.accounts
+      selectedAccountId = parsed.selectedAccountId
+      selectedAccountLabel = parsed.selectedAccountLabel
+      accountsAccessDenied = false
+    }
+
+    function parseMullvadExitNodes(raw) {
+      mullvadExitNodes = Ts.parseExitNodeList(raw)
+      mullvadRegions = Ts.mullvadRegionOptions(mullvadExitNodes)
+      exitNodes = running ? tailnetExitNodes.concat(mullvadRegions) : []
+    }
+
+    // ---- actions -----------------------------------------------------------
+    function toggleTailscale() {
+      if (!installed) return
+      if (active) down()
+      else loginOrUp()
+    }
+
+    function down() {
+      // No progress status here — the greyed icon and hero line already convey
+      // the optimistic off; only surface a message if the command fails.
+      _desired = 0
+      runAction(["tailscale", "down"])
+    }
+
+    function loginOrUp() {
+      if (!installed || loginProcess.running) return
+      _desired = -1
+      const plan = Ts.loginPlan(needsLogin, authUrl)
+      if (plan.authUrl !== "") {
+        _loginUrlOpened = false
+        openAuthUrlFrom(plan.authUrl, true)
+        return
+      }
+      _loginOutput = ""
+      _loginError = ""
+      if (needsLogin) actionStatus = "Starting Tailscale login…"
+      else _desired = 1
+      _loginInProgress = needsLogin
+      _loginUrlOpened = false
+      _preLoginAuthUrl = authUrl
+      loginProcess.command = plan.command
+      loginProcess.running = true
+      if (needsLogin) loginTimeoutTimer.restart()
+    }
+
+    function switchAccount(id) {
+      const accountId = String(id || "")
+      if (!installed || accountId === "" || accountId === selectedAccountId
+          || switchProcess.running) return
+      _switchOutput = ""
+      _switchError = ""
+      switchingAccountId = accountId
+      switchProcess.command = ["tailscale", "switch", accountId]
+      switchProcess.running = true
+    }
+
+    function exitNodeTarget(peer) {
+      if (!peer) return ""
+      if (peer.Mullvad === true) {
+        const mullvadIps = Ts.filterIPv4(peer.TailscaleIPs || [])
+        if (mullvadIps.length > 0) return mullvadIps[0]
+      }
+      return peerAddress(peer)
+    }
+
+    function setExitNode(peer) {
+      if (!installed || !running || !peer || exitNodeProcess.running) return
+      const on = peer.ExitNode === true
+      const target = on ? "" : exitNodeTarget(peer)
+      if (!on && target === "") return
+      _exitNodeOutput = ""
+      _exitNodeError = ""
+      settingExitNodeId = String(peer.id || "")
+      exitNodeProcess.command = ["tailscale", "set", "--exit-node=" + target]
+      exitNodeProcess.running = true
+    }
+
+    // `tailscale switch --list` refuses to answer a user the profile does not
+    // name as its operator. This is the one-click fix, and the only thing in
+    // the panel that asks for a password.
+    function authorizeTailscaleOperator() {
+      if (!installed || operatorProcess.running || userName === "") return
+      _operatorOutput = ""
+      _operatorError = ""
+      actionStatus = "Authorizing Tailscale operator…"
+      operatorProcess.command = ["pkexec", "tailscale", "set", "--operator=" + userName]
+      operatorProcess.running = true
+    }
+
+    function runAction(command, label) {
+      if (actionProcess.running) return
+      _actionOutput = ""
+      _actionError = ""
+      actionStatus = label || ""
+      actionProcess.command = command
+      actionProcess.running = true
+    }
+
+    function openAuthUrlFrom(text, allowFallback) {
+      if (_loginUrlOpened) return true
+      const match = String(text || "").match(/https?:\/\/\S+/)
+      const url = match && match[0] ? match[0] : (allowFallback === true ? authUrl : "")
+      if (url !== "") {
+        // Turning on ended up needing browser auth — stop pretending we're up.
+        _desired = -1
+        _loginUrlOpened = true
+        _loginInProgress = false
+        loginTimeoutTimer.stop()
+        Quickshell.execDetached(["xdg-open", url])
+        return true
+      }
+      return false
+    }
+
+    function handleLoginOutput(data, isError) {
+      const text = String(data || "")
+      if (isError) _loginError += text + "\n"
+      else _loginOutput += text + "\n"
+      if (_loginInProgress && !_loginUrlOpened) openAuthUrlFrom(text, false)
+    }
+
+    // ---- Mullvad recents ---------------------------------------------------
+    function rememberMullvadRegion(region) {
+      const name = String(region || "")
+      if (name === "") return
+      const next = [name]
+      for (let i = 0; i < recentMullvadRegions.length && next.length < 5; i++) {
+        const existing = String(recentMullvadRegions[i] || "")
+        if (existing !== "" && existing !== name && next.indexOf(existing) === -1)
+          next.push(existing)
+      }
+      recentMullvadRegions = next
+      // Written through sh rather than a FileView adapter so the directory can
+      // be created in the same breath, and as an argument so a region name is
+      // never shell syntax.
+      Quickshell.execDetached(["sh", "-c",
+        'mkdir -p "$(dirname "$1")" && printf %s "$2" > "$1"',
+        "sh", shell.tailscaleStatePath, JSON.stringify({ recentMullvadRegions: next })])
+    }
+
+    FileView {
+      id: tsState
+      path: shell.tailscaleStatePath
+      printErrors: false
+      onLoaded: {
+        try {
+          const data = JSON.parse(text())
+          ts.recentMullvadRegions = data.recentMullvadRegions instanceof Array
+            ? data.recentMullvadRegions : []
+        } catch (e) {
+          ts.recentMullvadRegions = []
+        }
+      }
+      onLoadFailed: ts.recentMullvadRegions = []
+    }
+
+    // ---- timers ------------------------------------------------------------
+    Timer {
+      id: refreshTimer
+      interval: ts.refreshIntervalSec * 1000
+      repeat: true
+      running: true
+      triggeredOnStart: true
+      onTriggered: ts.refresh()
+    }
+
+    Timer {
+      // After a fresh boot the startup poll usually lands before tailscaled has
+      // connected, which left the icon stale until the next periodic refresh.
+      // Poll quickly until the service shows up, or give up after ~30 seconds.
+      id: startupRamp
+      property int ticks: 0
+      interval: 2000
+      repeat: true
+      running: true
+      onTriggered: {
+        ticks += 1
+        if (ts.running || ticks >= 15) startupRamp.running = false
+        else ts.refresh()
+      }
+    }
+
+    Timer {
+      id: delayedRefresh
+      interval: 600
+      repeat: false
+      onTriggered: ts.refresh()
+    }
+
+    Timer {
+      // Every poll is skipped while its own process is still running, so one
+      // that never exits — tailscale can hang on a network that is coming and
+      // going — silently stops the panel refreshing at all, and it stays
+      // stopped. Reap anything still running well inside the refresh interval
+      // so the next tick starts clean.
+      id: pollWatchdog
+      interval: 15000
+      repeat: false
+      onTriggered: {
+        if (statusProcess.running) statusProcess.running = false
+        if (mullvadExitNodesProcess.running) mullvadExitNodesProcess.running = false
+        if (accountsProcess.running) accountsProcess.running = false
+      }
+    }
+
+    Timer {
+      id: actionStatusTimer
+      interval: 2200
+      repeat: false
+      onTriggered: ts.actionStatus = ""
+    }
+
+    Timer {
+      id: loginTimeoutTimer
+      interval: 10000
+      repeat: false
+      onTriggered: {
+        if (!ts._loginInProgress || ts._loginUrlOpened) return
+        if (!ts.openAuthUrlFrom(ts.authUrl, true)) {
+          ts._loginInProgress = false
+          ts.actionStatus = "Tailscale login link not available yet"
+        }
+      }
+    }
+
+    // ---- processes ---------------------------------------------------------
+    Process {
+      id: whichProcess
+      running: false
+      command: []
+      onExited: code => {
+        ts.installed = code === 0
+        if (ts.installed) ts.refreshStatusAndAccounts()
+        else {
+          ts.refreshing = false
+          ts.resetUnavailable("Not installed")
+        }
+      }
+    }
+
+    Process {
+      id: statusProcess
+      running: false
+      command: []
+      stdout: StdioCollector { id: statusStdout; waitForEnd: true; onStreamFinished: ts._statusOutput = text }
+      stderr: StdioCollector { id: statusStderr; waitForEnd: true; onStreamFinished: ts._statusError = text }
+      onExited: code => {
+        ts.refreshing = false
+        const out = String(statusStdout.text || ts._statusOutput || "")
+        const err = String(statusStderr.text || ts._statusError || "")
+        if (code === 0) ts.parseStatus(out)
+        else {
+          ts.resetUnavailable("Disconnected")
+          ts.lastError = err.trim()
+        }
+      }
+    }
+
+    Process {
+      id: accountsProcess
+      running: false
+      command: []
+      stdout: StdioCollector { id: accountsStdout; waitForEnd: true; onStreamFinished: ts._accountsOutput = text }
+      stderr: StdioCollector { id: accountsStderr; waitForEnd: true; onStreamFinished: ts._accountsError = text }
+      onExited: code => {
+        const out = String(accountsStdout.text || ts._accountsOutput || "")
+        const err = String(accountsStderr.text || ts._accountsError || "")
+        if (code === 0) ts.parseAccounts(out)
+        else {
+          ts.parseAccounts("")
+          if (/profiles access denied/i.test(err) || /profiles access denied/i.test(out)) {
+            ts.accountsAccessDenied = true
+            ts.lastError = "Authorize Tailscale operator to show connections"
+          } else {
+            ts.lastError = ts.elideStatus(err || out || "Could not list Tailscale connections")
+          }
+        }
+      }
+    }
+
+    Process {
+      id: mullvadExitNodesProcess
+      running: false
+      command: []
+      stdout: StdioCollector { id: mullvadStdout; waitForEnd: true; onStreamFinished: ts._mullvadExitNodesOutput = text }
+      stderr: StdioCollector { id: mullvadStderr; waitForEnd: true; onStreamFinished: ts._mullvadExitNodesError = text }
+      onExited: code => {
+        const out = String(mullvadStdout.text || ts._mullvadExitNodesOutput || "")
+        if (code === 0) ts.parseMullvadExitNodes(out)
+        else ts.parseMullvadExitNodes("")
+      }
+    }
+
+    Process {
+      id: actionProcess
+      running: false
+      command: []
+      stdout: StdioCollector { id: actionStdout; waitForEnd: true; onStreamFinished: ts._actionOutput = text }
+      stderr: StdioCollector { id: actionStderr; waitForEnd: true; onStreamFinished: ts._actionError = text }
+      onExited: code => {
+        const out = String(actionStdout.text || ts._actionOutput || "")
+        const err = String(actionStderr.text || ts._actionError || "")
+        if (code !== 0) {
+          ts._desired = -1
+          ts.lastError = ts.elideStatus(err || out || "Tailscale command failed")
+          ts.actionStatus = ts.lastError
+          actionStatusTimer.restart()
+        } else {
+          ts.lastError = ""
+          ts.actionStatus = ""
+        }
+        delayedRefresh.restart()
+      }
+    }
+
+    Process {
+      id: loginProcess
+      running: false
+      command: []
+      // SplitParser rather than StdioCollector: `tailscale up` prints the auth
+      // URL and then keeps running until the browser trip finishes, so waiting
+      // for the stream to end would mean never seeing the URL.
+      stdout: SplitParser { onRead: data => ts.handleLoginOutput(data, false) }
+      stderr: SplitParser { onRead: data => ts.handleLoginOutput(data, true) }
+      onExited: code => {
+        const combined = String(ts._loginOutput || "") + "\n" + String(ts._loginError || "")
+        const opened = ts.openAuthUrlFrom(combined, true)
+        if (code !== 0 && !opened) {
+          ts._desired = -1
+          ts._loginInProgress = false
+          ts.lastError = ts.elideStatus(combined || "tailscale up failed")
+          ts.actionStatus = ts.lastError
+          actionStatusTimer.restart()
+        } else if (!opened) {
+          ts.lastError = ""
+          ts.actionStatus = ""
+        }
+        delayedRefresh.restart()
+      }
+    }
+
+    Process {
+      id: switchProcess
+      running: false
+      command: []
+      stdout: StdioCollector { id: switchStdout; waitForEnd: true; onStreamFinished: ts._switchOutput = text }
+      stderr: StdioCollector { id: switchStderr; waitForEnd: true; onStreamFinished: ts._switchError = text }
+      onExited: code => {
+        const out = String(switchStdout.text || ts._switchOutput || "")
+        const err = String(switchStderr.text || ts._switchError || "")
+        if (code !== 0) {
+          ts.lastError = ts.elideStatus(err || out || "Account switch failed")
+          ts.actionStatus = ts.lastError
+          actionStatusTimer.restart()
+        } else {
+          ts.lastError = ""
+          ts.actionStatus = ""
+          ts._lastAccountsRefreshMs = 0
+        }
+        ts.switchingAccountId = ""
+        delayedRefresh.restart()
+      }
+    }
+
+    Process {
+      id: exitNodeProcess
+      running: false
+      command: []
+      stdout: StdioCollector { id: exitNodeStdout; waitForEnd: true; onStreamFinished: ts._exitNodeOutput = text }
+      stderr: StdioCollector { id: exitNodeStderr; waitForEnd: true; onStreamFinished: ts._exitNodeError = text }
+      onExited: code => {
+        const out = String(exitNodeStdout.text || ts._exitNodeOutput || "")
+        const err = String(exitNodeStderr.text || ts._exitNodeError || "")
+        if (code !== 0) {
+          ts.lastError = ts.elideStatus(err || out || "Exit node selection failed")
+          ts.actionStatus = ts.lastError
+          actionStatusTimer.restart()
+        } else {
+          ts.lastError = ""
+          ts.actionStatus = ""
+        }
+        ts.settingExitNodeId = ""
+        delayedRefresh.restart()
+      }
+    }
+
+    Process {
+      id: operatorProcess
+      running: false
+      command: []
+      stdout: StdioCollector { id: operatorStdout; waitForEnd: true; onStreamFinished: ts._operatorOutput = text }
+      stderr: StdioCollector { id: operatorStderr; waitForEnd: true; onStreamFinished: ts._operatorError = text }
+      onExited: code => {
+        const out = String(operatorStdout.text || ts._operatorOutput || "")
+        const err = String(operatorStderr.text || ts._operatorError || "")
+        if (code !== 0) {
+          ts.lastError = ts.elideStatus(err || out || "Tailscale authorization failed")
+          ts.actionStatus = ts.lastError
+          actionStatusTimer.restart()
+        } else {
+          ts.accountsAccessDenied = false
+          ts.lastError = ""
+          ts.actionStatus = "Tailscale operator authorized"
+          actionStatusTimer.restart()
+          ts._lastAccountsRefreshMs = 0
+        }
+        delayedRefresh.restart()
+      }
+    }
+  }
+
+  // Row surface shared by every list in the Tailscale panel — Omarchy's
+  // CursorSurface. Three states that stack: the keyboard cursor draws the
+  // accent ring, the hovered or cursored row takes a half-strength fill, and
+  // the row that is actually on (selected account, live exit node) takes the
+  // full one.
+  component TsSurface: Rectangle {
+    id: surf
+    property bool hasCursor: false
+    property bool current: false
+    readonly property bool hovered: surfHover.hovered
+
+    radius: 5
+    color: surf.current ? shell.selection
+      : ((surf.hasCursor || surfHover.hovered)
+          ? Qt.rgba(shell.selection.r, shell.selection.g, shell.selection.b, 0.5)
+          : "transparent")
+    border.width: 1
+    border.color: surf.hasCursor ? shell.accent : "transparent"
+
+    HoverHandler { id: surfHover }
+  }
+
+  // `tailscale switch --list` refuses anyone the profile does not name as its
+  // operator, so the connections section leads with the fix instead of an
+  // empty list.
+  component TsAuthRow: TsSurface {
+    id: authRow
+    property var pop: null
+
+    Layout.fillWidth: true
+    implicitHeight: authCol.implicitHeight + 12
+    hasCursor: authRow.pop && authRow.pop.cursorActive && authRow.pop.focusSection === "auth"
+
+    RowLayout {
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.leftMargin: 10
+      anchors.rightMargin: 10
+      spacing: 8
+
+      Text {
+        text: "󰒃"
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontHeading
+        color: Qt.darker(shell.foreground, 1.55)
+        Layout.alignment: Qt.AlignVCenter
+        renderType: Text.NativeRendering
+      }
+
+      ColumnLayout {
+        id: authCol
+        Layout.fillWidth: true
+        spacing: 1
+
+        Text {
+          Layout.fillWidth: true
+          text: "Authorize Tailscale operator"
+          font.family: shell.fontFamily
+          font.pixelSize: shell.fontBody
+          color: shell.foreground
+          elide: Text.ElideRight
+          renderType: Text.NativeRendering
+        }
+        Text {
+          Layout.fillWidth: true
+          text: "Allow this user to operate this Tailscale profile"
+          font.family: shell.fontFamily
+          font.pixelSize: shell.fontCaption
+          color: Qt.darker(shell.foreground, 1.55)
+          elide: Text.ElideRight
+          renderType: Text.NativeRendering
+        }
+      }
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      hoverEnabled: true
+      enabled: !tailscale.busy
+      cursorShape: tailscale.busy ? Qt.ArrowCursor : Qt.PointingHandCursor
+      onEntered: if (authRow.pop) authRow.pop.setAuthCursor()
+      onClicked: tailscale.authorizeTailscaleOperator()
+    }
+  }
+
+  component TsAccountRow: TsSurface {
+    id: accountRow
+    property var pop: null
+    property var account: null
+    property int rowIndex: 0
+
+    readonly property bool selectedAccount: !!account && account.selected === true
+    readonly property bool switching: !!account
+      && tailscale.switchingAccountId === String(account.id || "")
+
+    Layout.fillWidth: true
+    implicitHeight: shell.fontBody + 16
+    current: selectedAccount
+    hasCursor: accountRow.pop && accountRow.pop.cursorActive
+      && accountRow.pop.focusSection === "accounts"
+      && accountRow.pop.accountIndex === rowIndex
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: 6
+      anchors.rightMargin: 6
+      spacing: 8
+
+      Text {
+        text: ""
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontBody
+        color: accountRow.selectedAccount || accountRow.switching
+          ? shell.foreground : Qt.darker(shell.foreground, 1.55)
+        Layout.preferredWidth: 22
+        horizontalAlignment: Text.AlignHCenter
+        renderType: Text.NativeRendering
+        opacity: accountRow.switching ? 0.45 : 1.0
+
+        SequentialAnimation on opacity {
+          running: accountRow.switching
+          loops: Animation.Infinite
+          NumberAnimation { to: 1.0;  duration: 420; easing.type: Easing.InOutQuad }
+          NumberAnimation { to: 0.45; duration: 420; easing.type: Easing.InOutQuad }
+        }
+      }
+
+      Text {
+        Layout.fillWidth: true
+        text: accountRow.account ? tailscale.accountLabel(accountRow.account) : "Account"
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontBody
+        font.bold: accountRow.selectedAccount
+        color: shell.foreground
+        elide: Text.ElideRight
+        renderType: Text.NativeRendering
+      }
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onEntered: if (accountRow.pop) accountRow.pop.setAccountCursor(accountRow.rowIndex)
+      onClicked: if (accountRow.account) tailscale.switchAccount(accountRow.account.id)
+    }
+  }
+
+  component TsExitNodeRow: TsSurface {
+    id: exitRow
+    property var pop: null
+    property var peer: null
+    property int rowIndex: 0
+
+    readonly property bool addMullvad: !!peer && peer.AddMullvad === true
+    readonly property bool activeNode: !!peer && peer.ExitNode === true
+    readonly property bool settingNode: !!peer
+      && tailscale.settingExitNodeId === String(peer.id || "")
+
+    Layout.fillWidth: true
+    implicitHeight: shell.fontBody + 16
+    current: activeNode || settingNode
+      || (addMullvad && exitRow.pop && exitRow.pop.mullvadPickerOpen)
+    hasCursor: exitRow.pop && exitRow.pop.cursorActive
+      && exitRow.pop.focusSection === "exitNodes"
+      && exitRow.pop.exitNodeIndex === rowIndex
+
+    onHasCursorChanged: if (hasCursor && exitRow.pop) exitRow.pop.ensureVisible(exitRow)
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: 6
+      anchors.rightMargin: 6
+      spacing: 8
+
+      Text {
+        id: exitGlyph
+        text: exitRow.addMullvad ? "+"
+          : (exitRow.peer && exitRow.peer.Mullvad === true ? "󰖂" : "󱇢")
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontBody
+        color: exitRow.activeNode || exitRow.settingNode || exitRow.addMullvad
+          ? shell.foreground : Qt.darker(shell.foreground, 1.55)
+        Layout.preferredWidth: 22
+        horizontalAlignment: Text.AlignHCenter
+        renderType: Text.NativeRendering
+
+        // The glyph spins while `tailscale set --exit-node` is in flight, which
+        // is the only feedback that command gives before it returns.
+        NumberAnimation on rotation {
+          running: exitRow.settingNode
+          from: 0; to: 360; duration: 900
+          loops: Animation.Infinite
+        }
+        onRotationChanged: if (!exitRow.settingNode && rotation !== 0) rotation = 0
+      }
+
+      Text {
+        Layout.fillWidth: true
+        text: exitRow.peer
+          ? String(exitRow.peer.DisplayName || exitRow.peer.HostName || "Unknown") : "Unknown"
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontBody
+        font.bold: exitRow.activeNode
+        color: shell.foreground
+        elide: Text.ElideRight
+        renderType: Text.NativeRendering
+      }
+
+      Text {
+        visible: !exitRow.addMullvad && exitRow.hovered
+        text: exitRow.activeNode ? "disconnect" : "connect"
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontCaption
+        color: Qt.darker(shell.foreground, 1.55)
+        renderType: Text.NativeRendering
+      }
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onEntered: if (exitRow.pop) exitRow.pop.setExitNodeCursor(exitRow.rowIndex)
+      onClicked: if (exitRow.pop) exitRow.pop.chooseExitNode(exitRow.peer)
+    }
+  }
+
+  component TsMullvadRow: TsSurface {
+    id: regionRow
+    property var pop: null
+    property var peer: null
+    property int rowIndex: 0
+
+    readonly property bool activeNode: !!peer && peer.ExitNode === true
+    readonly property bool settingNode: !!peer
+      && tailscale.settingExitNodeId === String(peer.id || "")
+    readonly property bool selectedRegion: regionRow.pop
+      && regionRow.pop.mullvadPickerOpen && regionRow.pop.mullvadRegionIndex === rowIndex
+
+    Layout.fillWidth: true
+    implicitHeight: regionCol.implicitHeight + 10
+    current: activeNode || settingNode || selectedRegion
+
+    onSelectedRegionChanged: if (selectedRegion && regionRow.pop) regionRow.pop.ensureVisible(regionRow)
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: 6
+      anchors.rightMargin: 6
+      spacing: 8
+
+      Text {
+        text: "󰖂"
+        font.family: shell.fontFamily
+        font.pixelSize: shell.fontBody
+        color: regionRow.current ? shell.foreground : Qt.darker(shell.foreground, 1.55)
+        Layout.preferredWidth: 22
+        horizontalAlignment: Text.AlignHCenter
+        renderType: Text.NativeRendering
+      }
+
+      ColumnLayout {
+        id: regionCol
+        Layout.fillWidth: true
+        spacing: 1
+
+        Text {
+          Layout.fillWidth: true
+          text: regionRow.pop ? regionRow.pop.mullvadRegionTitle(regionRow.peer) : ""
+          font.family: shell.fontFamily
+          font.pixelSize: shell.fontBody
+          font.bold: regionRow.activeNode
+          color: shell.foreground
+          elide: Text.ElideRight
+          renderType: Text.NativeRendering
+        }
+        Text {
+          Layout.fillWidth: true
+          visible: text !== ""
+          text: regionRow.peer ? String(regionRow.peer.Country || "").trim() : ""
+          font.family: shell.fontFamily
+          font.pixelSize: shell.fontCaption
+          color: Qt.darker(shell.foreground, 1.55)
+          elide: Text.ElideRight
+          renderType: Text.NativeRendering
+        }
+      }
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onEntered: if (regionRow.pop) regionRow.pop.mullvadRegionIndex = regionRow.rowIndex
+      onClicked: if (regionRow.pop) regionRow.pop.chooseExitNode(regionRow.peer)
+    }
+  }
+
+  // One machine on the tailnet. Upstream hangs the copy menu off the button in
+  // a Controls Popup; this file has no Controls anywhere — a Controls Popup
+  // drags a style in that would match nothing else here — so the menu expands
+  // inside the row instead, the way NetRow's passphrase prompt does.
+  component TsPeerRow: Item {
+    id: peerRow
+    property var pop: null
+    property var peer: null
+    property int rowIndex: 0
+
+    readonly property string peerName: peer
+      ? String(peer.DisplayName || peer.HostName || "Unknown") : "Unknown"
+    readonly property string peerIp: peer && peer.TailscaleIPs && peer.TailscaleIPs.length > 0
+      ? String(peer.TailscaleIPs[0]) : ""
+    readonly property string peerIpv6: peer && peer.TailscaleIPv6 && peer.TailscaleIPv6.length > 0
+      ? String(peer.TailscaleIPv6[0] || "") : ""
+    readonly property string peerDns: peer ? String(peer.DNSName || "") : ""
+
+    readonly property var copyOptions: peerRow.pop ? peerRow.pop.copyOptionsFor(peer) : []
+
+    readonly property bool hasCursor: peerRow.pop && peerRow.pop.cursorActive
+      && peerRow.pop.focusSection === "peers" && peerRow.pop.peerIndex === rowIndex
+    readonly property bool menuOpen: peerRow.pop && peerRow.pop.copyMenuPeer === rowIndex
+
+    Layout.fillWidth: true
+    implicitHeight: body.height + (menuOpen ? menu.implicitHeight + 4 : 0)
+
+    onHasCursorChanged: if (hasCursor && peerRow.pop) peerRow.pop.ensureVisible(peerRow)
+
+    function openCopyMenu() {
+      if (copyOptions.length === 0 || !peerRow.pop) return
+      peerRow.pop.openCopyMenu(peerRow.rowIndex)
+    }
+
+    function copyOption(kind) {
+      if (kind === "name")      tailscale.copyPeerName(peerRow.peer)
+      else if (kind === "dns")  tailscale.copyPeerDnsName(peerRow.peer)
+      else if (kind === "ipv6") tailscale.copyToClipboard(peerRow.peerIpv6)
+      else if (kind === "ip")   tailscale.copyPeerIp(peerRow.peer)
+      if (peerRow.pop) peerRow.pop.closeCopyMenu()
+    }
+
+    TsSurface {
+      id: body
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.top: parent.top
+      height: Math.max(peerCol.implicitHeight, 22) + 12
+      hasCursor: peerRow.hasCursor
+      current: peerRow.menuOpen
+
+      MouseArea {
+        anchors.fill: parent
+        hoverEnabled: true
+        onContainsMouseChanged: if (containsMouse && peerRow.pop) peerRow.pop.setPeerCursor(peerRow.rowIndex)
+      }
+
+      RowLayout {
+        anchors.fill: parent
+        anchors.leftMargin: 10
+        anchors.rightMargin: 8
+        spacing: 8
+
+        Text {
+          text: tailscale.osIcon(peerRow.peer ? peerRow.peer.OS : "")
+          font.family: shell.fontFamily
+          font.pixelSize: shell.iconSize
+          color: shell.foreground
+          Layout.alignment: Qt.AlignVCenter
+          renderType: Text.NativeRendering
+        }
+
+        ColumnLayout {
+          id: peerCol
+          Layout.fillWidth: true
+          spacing: 1
+
+          Text {
+            Layout.fillWidth: true
+            text: peerRow.peerName
+            font.family: shell.fontFamily
+            font.pixelSize: shell.fontBody
+            color: shell.foreground
+            elide: Text.ElideRight
+            renderType: Text.NativeRendering
+          }
+          Text {
+            Layout.fillWidth: true
+            text: {
+              const parts = []
+              if (peerRow.peerIp !== "")  parts.push(peerRow.peerIp)
+              if (peerRow.peerDns !== "") parts.push(peerRow.peerDns)
+              return parts.join(" · ")
+            }
+            font.family: shell.fontFamily
+            font.pixelSize: shell.fontCaption
+            color: Qt.darker(shell.foreground, 1.55)
+            elide: Text.ElideRight
+            renderType: Text.NativeRendering
+          }
+        }
+
+        PanelActionButton {
+          glyph: "󰒊"
+          visible: tailscale.canSendFiles(peerRow.peer)
+          Layout.alignment: Qt.AlignVCenter
+          onClicked: if (peerRow.pop) peerRow.pop.sendPeerFile(peerRow.peer)
+        }
+
+        PanelActionButton {
+          glyph: "󰆏"
+          visible: peerRow.copyOptions.length > 0
+          Layout.alignment: Qt.AlignVCenter
+          onClicked: peerRow.openCopyMenu()
+        }
+      }
+    }
+
+    // The copy menu: one row per thing worth copying, in Omarchy's order —
+    // name, DNS name, IPv6, IPv4.
+    ColumnLayout {
+      id: menu
+      visible: peerRow.menuOpen
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.top: body.bottom
+      anchors.topMargin: 4
+      anchors.leftMargin: 22
+      spacing: 2
+
+      Repeater {
+        model: peerRow.menuOpen ? peerRow.copyOptions : []
+
+        TsSurface {
+          id: choice
+          required property var modelData
+          required property int index
+
+          Layout.fillWidth: true
+          implicitHeight: shell.fontBody + 12
+          hasCursor: peerRow.pop && peerRow.pop.copyIndex === index
+
+          RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 8
+            anchors.rightMargin: 8
+            spacing: 8
+
+            Text {
+              Layout.fillWidth: true
+              text: String(choice.modelData.label || "")
+              font.family: shell.fontFamily
+              font.pixelSize: shell.fontBodySmall
+              color: shell.foreground
+              elide: Text.ElideRight
+              renderType: Text.NativeRendering
+            }
+            Text {
+              text: "󰆏"
+              font.family: shell.fontFamily
+              font.pixelSize: shell.fontBodySmall
+              color: Qt.darker(shell.foreground, 1.55)
+              renderType: Text.NativeRendering
+            }
+          }
+
+          MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onEntered: if (peerRow.pop) peerRow.pop.copyIndex = choice.index
+            onClicked: peerRow.copyOption(String(choice.modelData.kind || ""))
+          }
+        }
+      }
+    }
+  }
+
+  // The bar module. Left click opens the panel, right toggles the radio,
+  // middle refreshes — Omarchy's three bindings.
+  component Tailscale: Item {
+    id: tsMod
+
+    // Never hidden the way the AirPods module is: an absent CLI is a state the
+    // panel explains, and upstream keeps the icon in the bar for it.
     Layout.preferredHeight: shell.barSize
     Layout.leftMargin: shell.iconGap
     Layout.rightMargin: shell.iconGap
-    text: shell.tailscaleState === "up" ? "󰖂" : "󰀲"
-    opacity: shell.tailscaleState === "up" ? 1 : 0.5
-    font.family: shell.fontFamily
-    font.pixelSize: shell.iconSize
-    color: shell.foreground
-    verticalAlignment: Text.AlignVCenter
-    renderType: Text.NativeRendering
+    implicitWidth: shell.iconSize
+    implicitHeight: shell.barSize
+    opacity: tailscale.active ? 1 : 0.5
+
+    TailscaleIcon {
+      anchors.centerIn: parent
+      iconSize: shell.iconSize
+      color: shell.foreground
+      badgeColor: shell.urgent
+      badgeTextColor: shell.background
+      crossed: !tailscale.active && !tailscale.needsLogin
+      warning: tailscale.needsLogin
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+      cursorShape: Qt.PointingHandCursor
+      onClicked: mouse => {
+        if (mouse.button === Qt.RightButton) tailscale.toggleTailscale()
+        else if (mouse.button === Qt.MiddleButton) tailscale.refresh(true)
+        else shell.togglePanel("tailscale")
+      }
+    }
+
+    PopupWindow {
+      id: tsPop
+      visible: shell.openPanel === "tailscale"
+      grabFocus: true
+      onClosed: shell.notePanelClosed()
+      color: "transparent"
+      implicitWidth: 380
+      implicitHeight: Math.min(tsCol.implicitHeight + 34, 560)
+      anchor.item: tsMod
+      anchor.rect: shell.floatPanels
+        ? shell.centerRect(tsMod, tsPop.implicitWidth, tsPop.implicitHeight)
+        : Qt.rect(0, 0, tsMod.width, tsMod.height)
+      anchor.edges:   shell.floatPanels ? (Edges.Top | Edges.Left) : Edges.Bottom
+      anchor.gravity: shell.floatPanels ? (Edges.Bottom | Edges.Right) : Edges.Bottom
+
+      // ---- cursor state ----------------------------------------------------
+      // One cursor walks the whole panel: `focusSection` says which list it is
+      // in, and that list's own index says where. It only becomes visible once
+      // a key is pressed, so opening the panel with the mouse shows no ring.
+      property string focusSection: "header"
+      property int  accountIndex: 0
+      property int  peerIndex: 0
+      property int  exitNodeIndex: 0
+      property int  mullvadRegionIndex: 0
+      property bool cursorActive: false
+      property int  copyMenuPeer: -1        // -1 = closed
+      property int  copyIndex: 0
+      property bool mullvadPickerOpen: false
+      property string mullvadQuery: ""
+      property int  phraseIndex: 0
+
+      // Omarchy's hero patter, shown in place of a status line while connected.
+      readonly property var activePhrases: [
+        "Encrypting connections", "Sending secrets", "Guarding wires",
+        "Braiding packets", "Polishing tunnels", "Hiding routes",
+        "Sealing ports", "Sorting tailnets", "Shuffling keys",
+        "Watching machines"
+      ]
+
+      readonly property bool showConnections: tailscale.accounts.length > 1
+        || tailscale.accountsAccessDenied
+      readonly property bool showPeers: tailscale.active && tailscale.peers.length > 0
+      readonly property bool showExitNodes: tailscale.active
+        && (exitNodes.length > 0 || tailscale.mullvadRegions.length > 0)
+
+      // Tailnet exit nodes first, then whichever Mullvad regions are live or
+      // recently used, then the row that opens the full region picker.
+      readonly property var exitNodes: {
+        const nodes = []
+        for (let i = 0; i < tailscale.tailnetExitNodes.length; i++)
+          nodes.push(tailscale.tailnetExitNodes[i])
+        const recents = recentMullvadNodes()
+        for (let j = 0; j < recents.length; j++) nodes.push(recents[j])
+        if (tailscale.mullvadRegions.length > 0)
+          nodes.push({ id: "mullvad:add", AddMullvad: true, DisplayName: "Choose Mullvad region" })
+        return nodes
+      }
+
+      readonly property var filteredMullvadRegions: {
+        const query = String(mullvadQuery || "").trim().toLowerCase()
+        const result = []
+        for (let i = 0; i < tailscale.mullvadRegions.length; i++) {
+          const node = tailscale.mullvadRegions[i]
+          const label = (String(node.City || "") + " " + String(node.Country || "")).toLowerCase()
+          if (query === "" || label.indexOf(query) !== -1) result.push(node)
+        }
+        return result
+      }
+
+      function recentMullvadNodes() {
+        const nodes = []
+        const seen = {}
+        // Whatever is live comes first whether or not it was ever "recent".
+        for (let a = 0; a < tailscale.mullvadRegions.length && nodes.length < 5; a++) {
+          const live = tailscale.mullvadRegions[a]
+          const liveKey = mullvadRegionKey(live)
+          if (live.ExitNode === true && liveKey !== "" && !seen[liveKey]) {
+            nodes.push(live)
+            seen[liveKey] = true
+          }
+        }
+        for (let i = 0; i < tailscale.recentMullvadRegions.length && nodes.length < 5; i++) {
+          const region = String(tailscale.recentMullvadRegions[i] || "")
+          if (region === "" || seen[region]) continue
+          const node = mullvadRegionNode(region)
+          if (node) {
+            nodes.push(node)
+            seen[region] = true
+          }
+        }
+        return nodes
+      }
+
+      function mullvadRegionKey(node) {
+        if (!node) return ""
+        const country = String(node.Country || "")
+        const city = String(node.City || "")
+        if (country === "" || city === "") return ""
+        return country + "\n" + city
+      }
+
+      function mullvadRegionNode(region) {
+        for (let i = 0; i < tailscale.mullvadRegions.length; i++) {
+          const node = tailscale.mullvadRegions[i]
+          if (mullvadRegionKey(node) === String(region || "")) return node
+          if (String(node.Country || "") === String(region || "")) return node
+        }
+        return null
+      }
+
+      function mullvadRegionTitle(peer) {
+        if (!peer) return "Unknown"
+        const city = String(peer.City || "").trim()
+        const country = String(peer.Country || "").trim()
+        if (city === "" || city === "Any") return country || String(peer.DisplayName || "Unknown")
+        return city
+      }
+
+      function chooseExitNode(peer) {
+        if (!peer) return
+        if (peer.AddMullvad === true) {
+          mullvadPickerOpen = !mullvadPickerOpen
+          mullvadRegionIndex = 0
+          if (mullvadPickerOpen) Qt.callLater(() => mullvadSearch.forceActiveFocus())
+          else Qt.callLater(() => keyCatcher.forceActiveFocus())
+          return
+        }
+        if (peer.Mullvad === true) tailscale.rememberMullvadRegion(mullvadRegionKey(peer))
+        tailscale.setExitNode(peer)
+        mullvadPickerOpen = false
+        Qt.callLater(() => keyCatcher.forceActiveFocus())
+      }
+
+      function selectedPeer() {
+        if (tailscale.peers.length === 0) return null
+        return tailscale.peers[Math.max(0, Math.min(peerIndex, tailscale.peers.length - 1))]
+      }
+
+      function selectedExitNode() {
+        if (exitNodes.length === 0) return null
+        return exitNodes[Math.max(0, Math.min(exitNodeIndex, exitNodes.length - 1))]
+      }
+
+      function selectedMullvadRegion() {
+        if (filteredMullvadRegions.length === 0) return null
+        return filteredMullvadRegions[Math.max(0, Math.min(mullvadRegionIndex, filteredMullvadRegions.length - 1))]
+      }
+
+      function selectedAccount() {
+        if (tailscale.accounts.length === 0) return null
+        return tailscale.accounts[Math.max(0, Math.min(accountIndex, tailscale.accounts.length - 1))]
+      }
+
+      // Clamp every index to its list, and move the cursor out of any section
+      // that has just gone away — a poll can empty one under it at any moment.
+      function ensureCursor() {
+        if (accountIndex >= tailscale.accounts.length)
+          accountIndex = Math.max(0, tailscale.accounts.length - 1)
+        if (peerIndex >= tailscale.peers.length)
+          peerIndex = Math.max(0, tailscale.peers.length - 1)
+        if (exitNodeIndex >= exitNodes.length)
+          exitNodeIndex = Math.max(0, exitNodes.length - 1)
+        if (mullvadRegionIndex >= filteredMullvadRegions.length)
+          mullvadRegionIndex = Math.max(0, filteredMullvadRegions.length - 1)
+        if (focusSection === "auth" && !tailscale.accountsAccessDenied)
+          focusSection = tailscale.accounts.length > 1 ? "accounts"
+            : (showExitNodes ? "exitNodes" : (showPeers ? "peers" : "header"))
+        if (focusSection === "accounts" && tailscale.accounts.length <= 1)
+          focusSection = tailscale.accountsAccessDenied ? "auth"
+            : (showExitNodes ? "exitNodes" : (showPeers ? "peers" : "header"))
+        if (focusSection === "peers" && !showPeers)
+          focusSection = showExitNodes ? "exitNodes"
+            : (tailscale.accountsAccessDenied ? "auth"
+              : (tailscale.accounts.length > 1 ? "accounts" : "header"))
+        if (focusSection === "exitNodes" && !showExitNodes)
+          focusSection = showPeers ? "peers"
+            : (tailscale.accountsAccessDenied ? "auth"
+              : (tailscale.accounts.length > 1 ? "accounts" : "header"))
+      }
+
+      function moveCursor(dy) {
+        cursorActive = true
+        ensureCursor()
+        if (dy !== 0) {
+          if (focusSection === "header") {
+            if (dy > 0) {
+              if (tailscale.accountsAccessDenied) focusSection = "auth"
+              else if (tailscale.accounts.length > 1) focusSection = "accounts"
+              else if (showExitNodes) focusSection = "exitNodes"
+              else if (showPeers) focusSection = "peers"
+            }
+          } else if (focusSection === "auth") {
+            if (dy < 0) focusSection = "header"
+            else if (tailscale.accounts.length > 1) focusSection = "accounts"
+            else if (showExitNodes) focusSection = "exitNodes"
+            else if (showPeers) focusSection = "peers"
+          } else if (focusSection === "accounts") {
+            if (dy < 0) {
+              if (accountIndex <= 0) focusSection = tailscale.accountsAccessDenied ? "auth" : "header"
+              else accountIndex--
+            } else {
+              if (accountIndex < tailscale.accounts.length - 1) accountIndex++
+              else if (showExitNodes) focusSection = "exitNodes"
+              else if (showPeers) focusSection = "peers"
+            }
+          } else if (focusSection === "exitNodes") {
+            if (dy < 0) {
+              if (exitNodeIndex <= 0)
+                focusSection = tailscale.accounts.length > 1 ? "accounts"
+                  : (tailscale.accountsAccessDenied ? "auth" : "header")
+              else exitNodeIndex--
+            } else if (exitNodeIndex < exitNodes.length - 1) {
+              exitNodeIndex++
+            } else if (showPeers) {
+              focusSection = "peers"
+            }
+          } else if (focusSection === "peers") {
+            if (dy < 0) {
+              if (peerIndex <= 0)
+                focusSection = showExitNodes ? "exitNodes"
+                  : (tailscale.accounts.length > 1 ? "accounts"
+                    : (tailscale.accountsAccessDenied ? "auth" : "header"))
+              else peerIndex--
+            } else if (peerIndex < tailscale.peers.length - 1) {
+              peerIndex++
+            }
+          }
+        }
+        ensureCursor()
+      }
+
+      function activateCursor() {
+        ensureCursor()
+        if (focusSection === "header")        tailscale.toggleTailscale()
+        else if (focusSection === "auth")     tailscale.authorizeTailscaleOperator()
+        else if (focusSection === "accounts") {
+          const account = selectedAccount()
+          if (account) tailscale.switchAccount(account.id)
+        }
+        else if (focusSection === "exitNodes") chooseExitNode(selectedExitNode())
+        else if (focusSection === "peers")     openCopyMenu(peerIndex)
+      }
+
+      function setPeerCursor(index)     { cursorActive = true; focusSection = "peers";     peerIndex = index }
+      function setExitNodeCursor(index) { cursorActive = true; focusSection = "exitNodes"; exitNodeIndex = index }
+      function setAccountCursor(index)  { cursorActive = true; focusSection = "accounts";  accountIndex = index }
+      function setAuthCursor()          { cursorActive = true; focusSection = "auth" }
+      function setHeaderCursor()        { cursorActive = true; focusSection = "header" }
+
+      // Name, DNS name, IPv6, IPv4 — Omarchy's order, skipping whatever this
+      // peer does not have.
+      function copyOptionsFor(peer) {
+        if (!peer) return []
+        const options = []
+        const name = String(peer.DisplayName || peer.HostName || "")
+        const dns  = String(peer.DNSName || "")
+        const ipv6 = peer.TailscaleIPv6 && peer.TailscaleIPv6.length > 0
+          ? String(peer.TailscaleIPv6[0] || "") : ""
+        const ip   = peer.TailscaleIPs && peer.TailscaleIPs.length > 0
+          ? String(peer.TailscaleIPs[0] || "") : ""
+        if (name !== "") options.push({ kind: "name", label: name })
+        if (dns  !== "") options.push({ kind: "dns",  label: dns })
+        if (ipv6 !== "") options.push({ kind: "ipv6", label: ipv6 })
+        if (ip   !== "") options.push({ kind: "ip",   label: ip })
+        return options
+      }
+
+      readonly property var copyMenuOptions:
+        copyOptionsFor(copyMenuPeer >= 0 ? tailscale.peers[copyMenuPeer] : null)
+
+      function copyCurrentOption() {
+        const options = copyMenuOptions
+        if (options.length === 0) return
+        const option = options[Math.max(0, Math.min(copyIndex, options.length - 1))]
+        const peer = tailscale.peers[copyMenuPeer]
+        if (option.kind === "name")      tailscale.copyPeerName(peer)
+        else if (option.kind === "dns")  tailscale.copyPeerDnsName(peer)
+        else if (option.kind === "ipv6") tailscale.copyToClipboard(option.label)
+        else if (option.kind === "ip")   tailscale.copyPeerIp(peer)
+        closeCopyMenu()
+      }
+
+      function openCopyMenu(index) {
+        const peer = tailscale.peers[index]
+        if (!peer) return
+        copyMenuPeer = copyMenuPeer === index ? -1 : index
+        copyIndex = 0
+      }
+
+      function closeCopyMenu() { copyMenuPeer = -1; copyIndex = 0 }
+
+      function moveCopyCursor(delta, count) {
+        if (count <= 0) return
+        copyIndex = Math.max(0, Math.min(count - 1, copyIndex + delta))
+      }
+
+      function moveMullvadRegionCursor(delta) {
+        if (filteredMullvadRegions.length === 0) return
+        cursorActive = true
+        mullvadRegionIndex = Math.max(0, Math.min(filteredMullvadRegions.length - 1,
+                                                  mullvadRegionIndex + delta))
+      }
+
+      // The file picker takes over from here, so get the panel out of the way.
+      function sendPeerFile(peer) {
+        if (!tailscale.canSendFiles(peer)) return
+        tailscale.sendFile(peer)
+        shell.openPanel = ""
+      }
+
+      function ensureVisible(item) {
+        if (!item) return
+        Qt.callLater(() => {
+          if (!item) return
+          const margin = 6
+          const top = item.mapToItem(tsFlick.contentItem, 0, 0).y
+          const bottom = top + item.height
+          const viewTop = tsFlick.contentY
+          const viewBottom = viewTop + tsFlick.height
+          const maxY = Math.max(0, tsFlick.contentHeight - tsFlick.height)
+          if (top < viewTop + margin) tsFlick.contentY = Math.max(0, top - margin)
+          else if (bottom > viewBottom - margin)
+            tsFlick.contentY = Math.min(maxY, bottom + margin - tsFlick.height)
+        })
+      }
+
+      onVisibleChanged: {
+        if (visible) {
+          cursorActive = false
+          focusSection = "header"
+          closeCopyMenu()
+          mullvadPickerOpen = false
+          mullvadQuery = ""
+          tsFlick.contentY = 0
+          tailscale.refresh(true)
+          Qt.callLater(() => keyCatcher.forceActiveFocus())
+        }
+      }
+
+      onShowConnectionsChanged: ensureCursor()
+      onShowPeersChanged: ensureCursor()
+      onShowExitNodesChanged: ensureCursor()
+
+      Connections {
+        target: tailscale
+        function onPeersChanged()   { tsPop.ensureCursor() }
+        function onAccountsChanged() { tsPop.ensureCursor() }
+        function onAccountsAccessDeniedChanged() { tsPop.ensureCursor() }
+      }
+
+      Timer {
+        id: phraseTimer
+        interval: 2800
+        running: tsPop.visible && tailscale.active
+        repeat: true
+        onTriggered: phraseSwap.restart()
+      }
+
+      SequentialAnimation {
+        id: phraseSwap
+        PropertyAnimation {
+          target: tsHero; property: "statusOpacity"
+          to: 0.0; duration: 180; easing.type: Easing.OutQuad
+        }
+        ScriptAction {
+          script: tsPop.phraseIndex = (tsPop.phraseIndex + 1) % tsPop.activePhrases.length
+        }
+        PropertyAnimation {
+          target: tsHero; property: "statusOpacity"
+          to: 1.0; duration: 260; easing.type: Easing.InQuad
+        }
+      }
+
+      PanelFrame {}
+
+      // Everything below hangs off this so the panel has one keyboard owner.
+      // The Mullvad search field takes focus while it is open and hands it back
+      // on escape.
+      FocusScope {
+        id: keyCatcher
+        anchors.fill: parent
+        focus: true
+
+        Keys.onPressed: event => {
+          const copyCount = tsPop.copyMenuOptions.length
+
+          if (event.key === Qt.Key_Escape) {
+            if (tsPop.copyMenuPeer >= 0) tsPop.closeCopyMenu()
+            else if (tsPop.mullvadPickerOpen) tsPop.mullvadPickerOpen = false
+            else shell.openPanel = ""
+            event.accepted = true
+            return
+          }
+
+          // While the copy menu is open it owns the cursor keys.
+          if (tsPop.copyMenuPeer >= 0) {
+            if (event.key === Qt.Key_Down || event.text === "j") {
+              tsPop.moveCopyCursor(1, copyCount); event.accepted = true; return
+            }
+            if (event.key === Qt.Key_Up || event.text === "k") {
+              tsPop.moveCopyCursor(-1, copyCount); event.accepted = true; return
+            }
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                || event.key === Qt.Key_Space) {
+              tsPop.copyCurrentOption(); event.accepted = true; return
+            }
+          }
+
+          if (event.key === Qt.Key_Down || event.text === "j") {
+            if (!tsPop.cursorActive) tsPop.cursorActive = true
+            else tsPop.moveCursor(1)
+            event.accepted = true; return
+          }
+          if (event.key === Qt.Key_Up || event.text === "k") {
+            if (!tsPop.cursorActive) tsPop.cursorActive = true
+            else tsPop.moveCursor(-1)
+            event.accepted = true; return
+          }
+          if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+              || event.key === Qt.Key_Space) {
+            if (tsPop.cursorActive) tsPop.activateCursor()
+            else tsPop.cursorActive = true
+            event.accepted = true; return
+          }
+
+          const t = event.text.toLowerCase()
+          if (t === "t")      { tailscale.toggleTailscale(); event.accepted = true }
+          else if (t === "r") { tailscale.refresh(true);     event.accepted = true }
+          else if (t === "c") { tailscale.copyPeerIp(tsPop.selectedPeer());      event.accepted = true }
+          else if (t === "n") { tailscale.copyPeerName(tsPop.selectedPeer());    event.accepted = true }
+          else if (t === "d") { tailscale.copyPeerDnsName(tsPop.selectedPeer()); event.accepted = true }
+          else if (t === "s") { tsPop.sendPeerFile(tsPop.selectedPeer());        event.accepted = true }
+        }
+
+        Flickable {
+          id: tsFlick
+          anchors.fill: parent
+          anchors.topMargin: 20
+          anchors.bottomMargin: 14
+          anchors.leftMargin: 14
+          anchors.rightMargin: 14
+          contentWidth: width
+          contentHeight: tsCol.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          flickableDirection: Flickable.VerticalFlick
+          interactive: contentHeight > height
+
+          ColumnLayout {
+            id: tsCol
+            width: tsFlick.width
+            spacing: 14
+
+            // ---- hero ------------------------------------------------------
+            Item {
+              Layout.fillWidth: true
+              implicitHeight: tsHero.implicitHeight
+
+              PanelHero {
+                id: tsHero
+                anchors.left: parent.left
+                anchors.right: tsSwitch.left
+                anchors.rightMargin: 10
+                title: tailscale.installed ? (tailscale.selfName || "Tailscale") : "Tailscale"
+                status: tailscale.active
+                  ? tsPop.activePhrases[tsPop.phraseIndex % tsPop.activePhrases.length]
+                  : (tailscale.installed ? tailscale.statusText : "not installed")
+                dimmed: !tailscale.active
+                mark: Component {
+                  TailscaleIcon {
+                    iconSize: shell.fontDisplay
+                    color: tailscale.active ? shell.foreground : Qt.darker(shell.foreground, 1.55)
+                    badgeColor: shell.urgent
+                    badgeTextColor: shell.background
+                    crossed: !tailscale.active && !tailscale.needsLogin
+                    warning: tailscale.needsLogin
+                  }
+                }
+              }
+
+              // The header's only cursor target. The service flips `active`
+              // optimistically, so the knob throws the instant you click it.
+              ToggleSwitch {
+                id: tsSwitch
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                visible: tailscale.installed
+                on: tailscale.active
+                onToggled: tailscale.toggleTailscale()
+
+                // The keyboard cursor lands on the switch, not on the hero.
+                Rectangle {
+                  anchors.fill: parent
+                  anchors.margins: -3
+                  visible: tsPop.cursorActive && tsPop.focusSection === "header"
+                    && tailscale.installed
+                  radius: height / 2
+                  color: "transparent"
+                  border.width: 1
+                  border.color: shell.accent
+                }
+
+                HoverHandler { onHoveredChanged: if (hovered) tsPop.setHeaderCursor() }
+              }
+            }
+
+            // ---- status line -----------------------------------------------
+            Text {
+              Layout.fillWidth: true
+              visible: tailscale.actionStatus !== "" || tailscale.lastError !== ""
+              text: tailscale.actionStatus !== "" ? tailscale.actionStatus : tailscale.lastError
+              color: tailscale.lastError !== "" && tailscale.actionStatus === ""
+                ? shell.urgent : Qt.darker(shell.foreground, 1.55)
+              font.family: shell.fontFamily
+              font.pixelSize: shell.fontBodySmall
+              wrapMode: Text.WordWrap
+              renderType: Text.NativeRendering
+            }
+
+            PanelEmpty {
+              visible: !tailscale.installed
+              text: "Tailscale CLI is not installed or not on PATH."
+            }
+
+            // ---- connections -----------------------------------------------
+            PanelSeparator { visible: tsPop.showConnections }
+
+            PanelSectionHeader {
+              visible: tsPop.showConnections
+              text: "CONNECTIONS"
+            }
+
+            TsAuthRow {
+              visible: tailscale.accountsAccessDenied
+              pop: tsPop
+            }
+
+            Repeater {
+              model: tsPop.showConnections ? tailscale.accounts : []
+              TsAccountRow {
+                required property var modelData
+                required property int index
+                pop: tsPop
+                account: modelData
+                rowIndex: index
+              }
+            }
+
+            // ---- exit nodes ------------------------------------------------
+            PanelSeparator { visible: tsPop.showExitNodes }
+
+            PanelSectionHeader {
+              visible: tsPop.showExitNodes
+              text: "EXIT NODES"
+            }
+
+            Repeater {
+              model: tsPop.showExitNodes ? tsPop.exitNodes : []
+              TsExitNodeRow {
+                required property var modelData
+                required property int index
+                pop: tsPop
+                peer: modelData
+                rowIndex: index
+              }
+            }
+
+            // The region picker, open only while the "Choose Mullvad region"
+            // row is toggled on.
+            Rectangle {
+              Layout.fillWidth: true
+              visible: tsPop.mullvadPickerOpen
+              implicitHeight: shell.fontBody + 14
+              radius: 5
+              color: shell.selection
+
+              TextInput {
+                id: mullvadSearch
+                anchors.fill: parent
+                anchors.leftMargin: 8
+                anchors.rightMargin: 8
+                verticalAlignment: TextInput.AlignVCenter
+                font.family: shell.fontFamily
+                font.pixelSize: shell.fontBodySmall
+                color: shell.foreground
+                selectionColor: shell.accent
+                clip: true
+                onTextChanged: {
+                  tsPop.mullvadQuery = text
+                  tsPop.mullvadRegionIndex = 0
+                }
+                Keys.onEscapePressed: {
+                  tsPop.mullvadPickerOpen = false
+                  text = ""
+                  keyCatcher.forceActiveFocus()
+                }
+                Keys.onDownPressed: tsPop.moveMullvadRegionCursor(1)
+                Keys.onUpPressed: tsPop.moveMullvadRegionCursor(-1)
+                Keys.onReturnPressed: tsPop.chooseExitNode(tsPop.selectedMullvadRegion())
+                Keys.onEnterPressed:  tsPop.chooseExitNode(tsPop.selectedMullvadRegion())
+
+                Text {
+                  anchors.verticalCenter: parent.verticalCenter
+                  anchors.left: parent.left
+                  visible: mullvadSearch.text.length === 0
+                  text: "Search regions"
+                  font: mullvadSearch.font
+                  color: shell.muted
+                  renderType: Text.NativeRendering
+                }
+              }
+            }
+
+            PanelEmpty {
+              visible: tsPop.mullvadPickerOpen && tsPop.filteredMullvadRegions.length === 0
+              text: "No Mullvad regions found."
+            }
+
+            Repeater {
+              model: tsPop.mullvadPickerOpen ? tsPop.filteredMullvadRegions : []
+              TsMullvadRow {
+                required property var modelData
+                required property int index
+                pop: tsPop
+                peer: modelData
+                rowIndex: index
+              }
+            }
+
+            // ---- machines --------------------------------------------------
+            PanelSeparator { visible: tailscale.installed && tailscale.active }
+
+            PanelSectionHeader {
+              visible: tailscale.installed && tailscale.active
+              text: "MACHINES"
+            }
+
+            PanelEmpty {
+              visible: tailscale.installed && tailscale.active && tailscale.peers.length === 0
+              text: "No machines found on this tailnet."
+            }
+
+            Repeater {
+              model: tsPop.showPeers ? tailscale.peers : []
+              TsPeerRow {
+                required property var modelData
+                required property int index
+                pop: tsPop
+                peer: modelData
+                rowIndex: index
+              }
+            }
+          }
+        }
+      }
+    }
   }
 
   // Right click toggles the radio. A connected device that reports a battery

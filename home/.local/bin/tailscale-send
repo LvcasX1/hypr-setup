@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Send files to a machine on your tailnet with Taildrop.
+#
+#   tailscale-send <machine> [file...]
+#
+# Ported from omarchy-tailscale-send in basecamp/omarchy (MIT). Two of its
+# dependencies do not exist here and are replaced:
+#
+#   omarchy-file-select      -> pick_files below. Upstream drives the XDG
+#                               desktop portal's FileChooser from Python; this
+#                               machine has no portal that implements it and no
+#                               python-gobject, so the chooser is whichever of
+#                               zenity, kdialog or yazi is actually installed.
+#   omarchy-notification-send -> dunstify, which dunst ships.
+#
+# Called by the bar's Tailscale panel (the 󰒊 button on a machine row, or `s`),
+# which passes the machine and no files, so the chooser opens.
+
+set -euo pipefail
+
+if (($# < 1)); then
+    echo "usage: tailscale-send <machine> [file...]" >&2
+    exit 1
+fi
+
+machine="$1"
+shift
+
+# Address the machine by whatever name we were handed, but talk about it by its
+# short name, so a MagicDNS name does not spill into every message.
+name="${machine%%.*}"
+
+notify() {
+    local urgency="$1" summary="$2" body="$3"
+    command -v dunstify >/dev/null 2>&1 || return 0
+    dunstify -a "Taildrop" -u "$urgency" "$summary" "$body" || true
+}
+
+# Prints one path per line. Exit 1 means nothing was picked — a decision, not a
+# fault. Exit 2 means no chooser would open, which is worth complaining about.
+pick_files() {
+    local out
+    if command -v zenity >/dev/null 2>&1; then
+        out=$(zenity --file-selection --multiple --separator=$'\n' \
+                     --title="Send to $name" 2>/dev/null) || return 1
+    elif command -v kdialog >/dev/null 2>&1; then
+        out=$(kdialog --multiple --separate-output \
+                      --title "Send to $name" --getopenfilename "$HOME" 2>/dev/null) || return 1
+    elif command -v yazi >/dev/null 2>&1 && command -v alacritty >/dev/null 2>&1; then
+        # yazi is a TUI, so it needs a window of its own. Space marks extra
+        # files, enter sends the marked set (or the one under the cursor).
+        local chooser
+        chooser=$(mktemp) || return 2
+        alacritty --class "solitude-picker,solitude-picker" \
+                  --title "Send to $name" \
+                  -e yazi --chooser-file="$chooser" >/dev/null 2>&1 || { rm -f "$chooser"; return 2; }
+        out=$(cat "$chooser")
+        rm -f "$chooser"
+    else
+        return 2
+    fi
+    [[ -n $out ]] || return 1
+    printf '%s\n' "$out"
+}
+
+files=("$@")
+
+if ((${#files[@]} == 0)); then
+    status=0
+    picked=$(pick_files) || status=$?
+
+    if ((status > 1)); then
+        notify critical "Could not send to $name" "No file chooser is installed"
+        exit 1
+    fi
+    ((status == 1)) && exit 0
+
+    readarray -t files <<<"$picked"
+fi
+
+if ((${#files[@]} == 1)); then
+    what=$(basename "${files[0]}")
+else
+    what="${#files[@]} files"
+fi
+
+if error=$(tailscale file cp --update-interval=0 -- "${files[@]}" "$machine:" 2>&1); then
+    notify normal "Sent to $name" "$what"
+else
+    notify critical "Could not send to $name" "${error:-Taildrop transfer failed}"
+    exit 1
+fi

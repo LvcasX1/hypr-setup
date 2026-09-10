@@ -1,0 +1,14 @@
+[Unit]
+Description=Save incoming Taildrop files to the downloads directory
+# tailscaled is a system unit, so this cannot Requires= it; the script's own
+# retry loop covers a daemon that is not up yet.
+ConditionPathExists=/usr/bin/tailscale
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/tailscale-receive
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

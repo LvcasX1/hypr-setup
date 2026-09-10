@@ -101,6 +101,14 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("hyprpaper")
     hl.exec_cmd("quickshell")
 
+    -- polkitd alone cannot ask anyone for a password: the prompt is a separate
+    -- authentication agent, and with none registered pkexec falls back to a
+    -- textual one and fails outright for want of a controlling terminal. The
+    -- package was always installed and never started. The bar's Tailscale panel
+    -- needs it for "Authorize Tailscale operator"; so does anything else here
+    -- that asks for privilege.
+    hl.exec_cmd("/usr/lib/polkit-kde-authentication-agent-1")
+
     hl.exec_cmd("gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark'")
     hl.exec_cmd("gsettings set org.gnome.desktop.interface gtk-theme    'Adwaita-dark'")
     hl.exec_cmd("gsettings set org.gnome.desktop.interface icon-theme   'Yaru-sage-dark'")

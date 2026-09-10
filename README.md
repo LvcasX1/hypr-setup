@@ -85,7 +85,7 @@ they share the helpers in `lib/common.sh` and a single sudo timestamp.
 | **16-librepods** | Clones and builds the librepods fork the bar's AirPods module reads |
 | **20-link** | Deploys every entry in `manifest.conf` into `$HOME` and `$XDG_CONFIG_HOME` |
 | **25-shell** | Makes zsh the login shell with `chsh`, after the shell config is linked |
-| **30-services** | Enables NetworkManager, iwd, bluetooth, power-profiles-daemon, fstrim, SDDM and the user units |
+| **30-services** | Enables NetworkManager, iwd, bluetooth, power-profiles-daemon, fstrim, tailscaled, SDDM and the user units |
 | **40-sddm** | Installs the greeter theme under `/usr/share` and puts SDDM on Wayland |
 | **50-themes** | Sets GTK to dark and checks Neovim's external tools |
 | **60-hardware** | Installs the libinput override the touchpad's disable-while-typing needs, then the MacBookPro14,x suspend and power fixes — gated on the model, and confirmed before applying |
@@ -198,6 +198,66 @@ back; `10-packages` installs it on a fresh machine either way.
 
 ---
 
+## Tailscale
+
+The bar's Tailscale module — connection state, the on/off switch, connection
+switching, exit nodes including Mullvad regions, the machine list with per-
+machine copy actions, and Taildrop — is a port of the first-party
+`omarchy.tailscale` plugin from
+[basecamp/omarchy](https://github.com/basecamp/omarchy) (MIT) into this shell's
+own components. The parsing lives in `desktop/quickshell/tailscale.js`, the mark
+in `desktop/quickshell/TailscaleIcon.qml`, and the service, the module and its
+panel are in `shell.qml` next to Bluetooth — the same three-way split the
+AirPods module uses.
+
+The mark is drawn rather than typed because JetBrainsMono Nerd Font has no
+Tailscale glyph at all: a 3×3 dot grid, the middle row and centre column solid,
+which is the official silhouette. It takes a slash when Tailscale is off and a
+badge when the machine has never been authorised.
+
+Left click opens the panel, right click toggles the tailnet, middle click
+refreshes. Inside the panel `j`/`k` or the arrows move, `enter` activates,
+`c`/`n`/`d` copy the selected machine's IP, name and DNS name, `s` sends it
+files, `t` toggles, `r` refreshes and `esc` closes.
+
+```sh
+quickshell ipc call tailscale status      # what the module thinks
+quickshell ipc call tailscale toggle      # same as right-clicking it
+quickshell ipc call panel open tailscale  # open the panel from a keybind
+```
+
+Everything that changes state — the switch included — needs this user to be the
+tailscale *operator*, or every command comes back `Access denied`. The panel
+says so and offers the one-click fix, which runs
+`pkexec tailscale set --operator=$USER`:
+
+```sh
+sudo tailscale set --operator=$USER       # the same thing, without the panel
+```
+
+`pkexec` cannot ask for a password on its own — the prompt is a separate polkit
+authentication agent, and with none registered it falls back to a textual one
+and fails for want of a terminal. `polkit-kde-agent` was always in
+`packages/pacman.txt` and nothing ever started it; `solitude.lua` starts it now,
+alongside hyprpaper and the bar.
+
+Taildrop is the 󰒊 button on a machine row. `home/.local/bin/tailscale-send`
+does the sending, and `tailscale-receive.service` saves what arrives into
+`~/Downloads` and announces it with a click-to-open notification. Files land in
+a staging directory first and are moved into place with `link(2)`, so nothing
+can take a name in the gap between choosing one and using it.
+
+Three of Omarchy's own commands have no counterpart here and are replaced rather
+than ported: `omarchy-launch-browser` becomes `xdg-open`,
+`omarchy-notification-send` becomes `dunstify`, and `omarchy-file-select` — which
+drives the XDG portal's FileChooser from Python — becomes whichever of `zenity`,
+`kdialog` or `yazi` is installed, since this machine has neither a portal that
+implements FileChooser nor `python-gobject`. Out of the box that is yazi, in an
+alacritty window: space marks extra files, enter sends them.
+
+---
+
+
 ## Scripts
 
 Each runs on its own; none of them need the installer.
@@ -208,6 +268,8 @@ Each runs on its own; none of them need the installer.
 | `scripts/macbook-suspend-fix.sh` | The MacBookPro14,x fixes that `60-hardware` applies |
 | `scripts/battery-drain-check.sh` | Drain against a saved baseline: `--reset`, unplug, wait, re-run |
 | `p10k-solitude-colors` | Repaints `~/.p10k.zsh` in the Solitude palette after `p10k configure` resets it. Linked into `~/.local/bin`, aliased as `p10ktheme` |
+| `tailscale-send` | Taildrop: `tailscale-send <machine> [file...]`. With no files it opens a picker. Linked into `~/.local/bin`, called by the bar's Tailscale panel |
+| `tailscale-receive` | Taildrop, inbound: saves to `~/Downloads` and notifies. Linked into `~/.local/bin`, run by `tailscale-receive.service`; `--once` does one delivery |
 
 ---
 

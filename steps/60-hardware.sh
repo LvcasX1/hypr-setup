@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # MacBookPro14,x fixes: the libinput keyboard override, then suspend, NVMe
-# resume, keyboard backlight, wifi, lid.
+# resume, keyboard backlight, wifi, lid, then the internal microphone.
 #
 # The suspend set is gated on the model, and asked for besides — none of it is
 # meaningful on other hardware and some of it (the NVMe quirk) is specific
-# enough to be worth not applying blind.
+# enough to be worth not applying blind. The audio fix is gated and asked for
+# the same way, and for a stronger reason: it builds a kernel module.
+#
+# scripts/macbook-bluetooth-fix.sh is deliberately NOT run here. It recovers a
+# controller that failed its HCI setup, which is a fault to be repaired when it
+# happens, not a state to assert at install time.
 #
 # The libinput override is gated on the device rather than the model, and is not
 # asked for: it is one additive file that can only ever match an Apple SPI
@@ -14,6 +19,9 @@ head1 "hardware"
 
 MODEL="$(cat /sys/class/dmi/id/product_name 2>/dev/null || echo unknown)"
 SCRIPT="$REPO_ROOT/scripts/macbook-suspend-fix.sh"
+AUDIO_SCRIPT="$REPO_ROOT/scripts/macbook-audio-fix.sh"
+SND_SRC="$HOME/snd_hda_macbookpro"
+SND_REPO_URL="https://github.com/davidjo/snd_hda_macbookpro.git"
 QUIRKS_SRC="$REPO_ROOT/etc/libinput/local-overrides.quirks"
 QUIRKS_DEST="/etc/libinput/local-overrides.quirks"
 
@@ -47,6 +55,42 @@ case "$MODEL" in
                 run sudo "$SCRIPT" || err "hardware fixes failed"
             else
                 warn "skipped — run scripts/macbook-suspend-fix.sh later"
+            fi
+        fi
+        echo
+
+        # ------------------------------------------------ internal microphone
+        # Mainline's cs8409 knows only Dell platforms, so on a MacBook the
+        # internal mike is dead until the patched driver is built. The script
+        # goes through dkms precisely so a kernel upgrade cannot silently undo
+        # it, which is how this broke in the first place.
+        if [ ! -x "$AUDIO_SCRIPT" ]; then
+            warn "$AUDIO_SCRIPT missing — internal mike fix skipped"
+        elif dkms status 2>/dev/null | grep -q snd_hda_macbookpro; then
+            have "patched cs8409 driver (dkms)"
+        else
+            # The driver source is cloned here rather than in 15-checkouts: no
+            # config depends on it, and a MacBook kernel driver is worth not
+            # fetching on other hardware.
+            if [ -d "$SND_SRC/.git" ]; then
+                have "snd_hda_macbookpro"
+            elif run git clone --depth 1 -q "$SND_REPO_URL" "$SND_SRC"; then
+                ok "snd_hda_macbookpro"
+            else
+                err "snd_hda_macbookpro ($SND_REPO_URL)"
+            fi
+
+            if [ ! -d "$SND_SRC/.git" ]; then
+                warn "no driver checkout — internal mike fix skipped"
+            elif confirm "build the patched cs8409 driver for the internal mike?"; then
+                need_sudo "the cs8409 driver"
+                if run sudo "$AUDIO_SCRIPT"; then
+                    ok "cs8409 driver installed — reboot to load it"
+                else
+                    err "cs8409 driver failed"
+                fi
+            else
+                warn "skipped — run scripts/macbook-audio-fix.sh later"
             fi
         fi
         ;;

@@ -1,0 +1,85 @@
+Fix the CS8409 capture path selection in snd_hda_macbookpro.
+
+cs_8409_pcm_capture_pre_prepare_hook picked the capture path from jack
+presence rather than from the ADC being captured. With mic-less (3 pole)
+headphones jack_present is 1 and have_mike is 0, so neither branch ran and the
+internal mike was never programmed - it returned a flat -79.4 dBFS (a dead
+input path leaking a DC-biased dither) until the headphones came out. The
+cleanup hook had the mirror flaw, leaving the path half-initialised, which is
+why a browser had to be restarted to get the mic back.
+
+Select the path by hinfo->nid instead, and only tear down the headset capture
+path if it was actually set up. cs_8409_capture_real() and
+cs_8409_capturestop_real() touch only input nodes, so the mic-less-headphone
+case cannot regress headphone output.
+
+Applies to patch_cirrus/patch_cirrus_new84.h. Verified to build clean against
+kernel 7.2.2-arch1-1; scripts/macbook-audio-fix.sh applies the same change.
+
+--- a/patch_cirrus/patch_cirrus_new84.h
++++ b/patch_cirrus/patch_cirrus_new84.h
+@@ -1786,28 +1786,29 @@
+ 		// ensure the setup is only done once
+ 		if (spec->capture_init_count == 1) {
+ 
+-			// for the moment have junky test here
+-			if (spec->jack_present) {
++			// the capture path must be chosen from the adc we are actually
++			// capturing from, not from jack presence - plugging mic-less (3 pole)
++			// headphones sets jack_present with have_mike clear, which used to skip
++			// both branches and leave the internal mike unprogrammed ie silent
++			if (spec->jack_present && spec->have_mike)
++			{
+ 				spec->block_unsol = 1;
+-				if (spec->have_mike)
++				// so it seems if we have a headset mike we always enable the
++				// headphones even if just capturing
++				if (spec->headset_play_format_setup_needed)
+ 				{
+-					// so it seems if we have a headset mike we always enable the
+-					// headphones even if just capturing
+-					if (spec->headset_play_format_setup_needed)
+-					{
+-						cs_8409_headplay_setup(codec);
+-						spec->headset_play_format_setup_needed = 0;
+-					}
+-					if (spec->headset_capture_format_setup_needed)
+-					{
+-						cs_8409_headcapture_setup(codec);
+-						spec->headset_capture_format_setup_needed = 0;
+-					}
++					cs_8409_headplay_setup(codec);
++					spec->headset_play_format_setup_needed = 0;
++				}
++			}
++
++			if (spec->jack_present && spec->have_mike && hinfo->nid == 0x1a)
++			{
++				if (spec->headset_capture_format_setup_needed)
++				{
++					cs_8409_headcapture_setup(codec);
++					spec->headset_capture_format_setup_needed = 0;
+ 				}
+-				// I think this is impossible - this would say we tried to capture
+-				// using a headset without mike
+-				// NOTE - still not fixed linein/lineout working - this may need
+-				// changing here
+ 			}
+ 			else
+ 				cs_8409_capture_setup(codec);
+@@ -1901,11 +1902,15 @@
+ 			// for the moment I think this works for both MB 14,1 and 14,3 - same hda and headphone chip
+ 			// note that so far only the headphone chip seems to generate unsol responses usually
+ 			spec->block_unsol = 1;
++			// only tear the headset capture path down if we actually set it up -
++			// with mic-less headphones we captured from the internal mike instead
+ 			if (spec->headset_capture_format_setup_needed == 0)
+ 			{
+ 				cs_8409_headcapture_cleanup(codec);
+ 				spec->headset_capture_format_setup_needed = 1;
+ 			}
++			else
++				cs_8409_capture_cleanup(codec);
+ 			if (!spec->playing)
+ 			{
+ 				if (spec->headset_play_format_setup_needed == 0)

@@ -466,31 +466,25 @@ ShellRoot {
     function close(): void { shell.openPanel = "" }
   }
 
-  // Every launchable thing: each visible .desktop entry, plus its own actions
-  // ("New Private Window", "New Document") as first-class rows, which is the
-  // part a plain app list loses.
+  // One row per visible .desktop entry, and nothing else.
+  //
+  // Desktop entries also carry their own actions — "New Private Window", "Open
+  // in Safe Mode", one per browser profile — and listing those as rows of their
+  // own buried the applications among them: a handful of apps could put a dozen
+  // rows in front of the one being typed at. The launcher answers "which app",
+  // and an app's actions are the app's own business once it is open.
   readonly property var launcherItems: {
     const out = []
     for (const app of DesktopEntries.applications.values) {
       if (app.noDisplay) continue
       out.push({
-        entry: app, action: null,
+        entry: app,
         name: app.name || app.id,
         sub: app.genericName || app.comment || "",
         hay: [app.name, app.genericName, app.comment, app.id,
               (app.keywords || []).join(" "), (app.categories || []).join(" ")]
              .filter(Boolean).join(" ")
       })
-      // The action is the row's subject and the app is its context, so the
-      // two-line row carries them the way every other row here does. Joining
-      // them into one "App · Action" string put the useful half second and
-      // elided it first.
-      for (const act of (app.actions || []))
-        out.push({
-          entry: app, action: act,
-          name: act.name || "", sub: app.name || app.id,
-          hay: [app.name, act.name].filter(Boolean).join(" ")
-        })
     }
     return out
   }
@@ -1038,8 +1032,7 @@ ShellRoot {
 
       function run(item) {
         if (!item) return
-        if (item.action) item.action.execute()
-        else item.entry.execute()
+        item.entry.execute()
         shell.launcherOpen = false
       }
 

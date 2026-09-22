@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # MacBookPro14,x fixes: the libinput keyboard override, then suspend, NVMe
-# resume, keyboard backlight, wifi, lid, then the internal microphone.
+# resume, keyboard backlight, wifi, lid, then the internal microphone. On the
+# Yoga Slim 7 (82AB), the software-volume rule that lets the keys reach the
+# bass speakers.
 #
 # The suspend set is gated on the model, and asked for besides — none of it is
 # meaningful on other hardware and some of it (the NVMe quirk) is specific
@@ -20,6 +22,7 @@ head1 "hardware"
 MODEL="$(cat /sys/class/dmi/id/product_name 2>/dev/null || echo unknown)"
 SCRIPT="$REPO_ROOT/scripts/macbook-suspend-fix.sh"
 AUDIO_SCRIPT="$REPO_ROOT/scripts/macbook-audio-fix.sh"
+YOGA_MIXER="config/wireplumber/wireplumber.conf.d/51-yoga-soft-mixer.conf"
 SND_SRC="$HOME/snd_hda_macbookpro"
 SND_REPO_URL="https://github.com/davidjo/snd_hda_macbookpro.git"
 QUIRKS_SRC="$REPO_ROOT/etc/libinput/local-overrides.quirks"
@@ -94,7 +97,23 @@ case "$MODEL" in
             fi
         fi
         ;;
+    82AB)
+        # ------------------------------------------------ speaker volume
+        # Not in manifest.conf: the rule is meaningless off this codec, and a
+        # file linked everywhere is a file someone has to reason about
+        # everywhere. The file itself says why the amps need it.
+        ok "detected Yoga Slim 7 ($MODEL)"
+        link "$YOGA_MIXER" "$XDG_CONFIG_HOME/${YOGA_MIXER#config/}"
+        # Soft-mixer leaves the codec alone, so its controls have to sit at
+        # full for PipeWire's level to be the only one. alsa-restore keeps them.
+        if run amixer -q -c sofhdadsp set Master 100% unmute &&
+           run amixer -q -c sofhdadsp set 'Bass Speaker' 100% unmute; then
+            ok "speaker amps at full — restart wireplumber to pick up the rule"
+        else
+            err "could not set the speaker amps (amixer -c sofhdadsp)"
+        fi
+        ;;
     *)
-        have "not a MacBookPro14 ($MODEL) — skipping"
+        have "no hardware fixes for $MODEL — skipping"
         ;;
 esac

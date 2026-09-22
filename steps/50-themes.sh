@@ -9,6 +9,9 @@ head1 "themes"
 if have_cmd gsettings; then
     run gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark'
     run gsettings set org.gnome.desktop.interface gtk-theme 'Adwaita-dark'
+    # Tray icons are named by the app and looked up in this theme, so it has to
+    # be one that is actually installed — see solitude.lua.
+    run gsettings set org.gnome.desktop.interface icon-theme 'Yaru-sage-dark'
     ok "gtk set to dark"
 else
     warn "gsettings absent — gtk theme not set"

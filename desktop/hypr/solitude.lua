@@ -111,6 +111,12 @@ hl.on("hyprland.start", function()
 
     hl.exec_cmd("gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark'")
     hl.exec_cmd("gsettings set org.gnome.desktop.interface gtk-theme    'Adwaita-dark'")
+    -- Needs yaru-icon-theme (packages/aur.txt). Naming a theme that is not
+    -- installed is not an error, it just falls through to hicolor and picks up
+    -- whatever light-panel icon happens to be there — dark marks on a dark bar.
+    -- Nothing the bar draws itself depends on this any more (shell.qml keeps
+    -- nm-applet out of the tray); it is for GTK apps and for tray icons from
+    -- apps that publish an icon name rather than a pixmap.
     hl.exec_cmd("gsettings set org.gnome.desktop.interface icon-theme   'Yaru-sage-dark'")
 end)
 

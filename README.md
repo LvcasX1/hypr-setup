@@ -66,6 +66,7 @@ the OAuth token when you log in, and that file must never be tracked.
 | **Terminal** | Alacritty, with the palette as ANSI slots 0–15 so tmux and the prompt inherit it |
 | **Shell** | zsh + oh-my-zsh + Powerlevel10k, repainted in Solitude |
 | **Editor** | Neovim (LazyVim) with the Solitude colorscheme, and every external tool Mason needs |
+| **Browser** | Zen, with the chrome repainted in the palette — see `config/zen/` |
 | **Also** | tmux, yazi, dunst, hyprpaper, GTK dark, MacBook power fixes |
 
 The full design reasoning — palette, geometry, why each choice — is in
@@ -87,8 +88,26 @@ they share the helpers in `lib/common.sh` and a single sudo timestamp.
 | **25-shell** | Makes zsh the login shell with `chsh`, after the shell config is linked |
 | **30-services** | Enables NetworkManager, iwd, bluetooth, power-profiles-daemon, fstrim, tailscaled, SDDM and the user units |
 | **40-sddm** | Installs the greeter theme under `/usr/share` and puts SDDM on Wayland |
+| **45-zen** | Links the Solitude browser chrome into the live Zen profile |
 | **50-themes** | Sets GTK to dark and checks Neovim's external tools |
 | **60-hardware** | Installs the libinput override the touchpad's disable-while-typing needs, then the MacBookPro14,x suspend and power fixes — gated on the model, and confirmed before applying |
+
+`45-zen` is a step and not a `manifest.conf` entry because a Firefox profile
+directory carries a random prefix — `jy3xo4a5.Default (release)` — so the
+target cannot be written down ahead of time. The step reads it out of
+`~/.config/zen/installs.ini` and links `userChrome.css` and `user.js` into it.
+On a fresh machine Zen has been installed but never started, so there is no
+profile yet: the step runs it once headless to do its first-run setup, then
+links into the profile that comes out. Nothing is left for you to do after
+`./install.sh` — the browser is themed the first time you open it.
+
+Two packages exist purely so the desktop reads as dark. `xdg-desktop-portal-gtk`
+supplies the portal `Settings` interface that the Hyprland backend leaves out —
+it is how a Wayland app asks whether the desktop is dark, and with nothing
+answering, Zen and every GTK4 app come up with light chrome over dark content
+regardless of `gsettings`. `gnome-themes-extra` supplies `Adwaita-dark` itself,
+which `solitude.lua` has always named: GTK3 carries only plain Adwaita inside
+the library, so without it the theme named is not the theme on disk.
 
 `15-checkouts` runs before anything is linked for a reason: `.zshrc` does
 `source $ZSH/oh-my-zsh.sh` and names `deja` and `zsh-syntax-highlighting` in

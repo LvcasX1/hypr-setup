@@ -8,6 +8,8 @@
 # AirPods module would stay blank; steps/16-librepods.sh builds the fork that
 # does instead.
 
+# The browser. steps/45-zen.sh paints it in the palette straight after, so it
+# comes up themed rather than as stock Firefox chrome.
 zen-browser-bin
 
 # Yaru-sage-dark, the icon theme solitude.lua points gsettings at — for GTK

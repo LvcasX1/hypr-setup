@@ -1,0 +1,167 @@
+/* Solitude for Zen — the browser chrome in the same near-monochrome slate as
+ * the bar, the greeter and the terminal. Palette verbatim from docs/design.md.
+ *
+ * Zen is Firefox underneath, so this sets Firefox's own theme variables rather
+ * than chasing widget selectors: the built-in dark theme already routes every
+ * surface through them, and repainting the variables repaints the surfaces
+ * without fighting a stylesheet that ships with the browser and changes every
+ * release. Zen's own --zen-* variables are set alongside for the parts Zen
+ * draws itself — the tab sidebar and the URL bar it replaces.
+ *
+ * Read only when toolkit.legacyUserProfileCustomizations.stylesheets is true,
+ * which user.js beside this file sets.
+ */
+
+:root {
+  /* ------------------------------------------------------------ palette */
+  --solitude-background: #101315;
+  --solitude-dark:       #0c0e10;
+  --solitude-darker:     #080a0b;
+  --solitude-foreground: #cacccc;
+  --solitude-bright:     #a5aeb4;
+  --solitude-accent:     #798186;
+  --solitude-selection:  #343d41;
+  --solitude-muted:      #4b4e55;
+  --solitude-urgent:     #de6145;
+  --solitude-border:     #1e1e1e;
+
+  /* --------------------------------------------- firefox chrome surfaces */
+  /* lwt-* are what a theme add-on would set; setting them here means the
+   * chrome reads as themed rather than as the default dark. */
+  --lwt-accent-color:            var(--solitude-background) !important;
+  --lwt-text-color:              var(--solitude-foreground) !important;
+  --toolbar-bgcolor:             var(--solitude-background) !important;
+  --toolbar-color:               var(--solitude-foreground) !important;
+  --toolbar-field-background-color: var(--solitude-dark) !important;
+  --toolbar-field-color:         var(--solitude-foreground) !important;
+  --toolbar-field-focus-background-color: var(--solitude-darker) !important;
+  --toolbar-field-focus-border-color: var(--solitude-accent) !important;
+  --toolbar-field-border-color:  var(--solitude-border) !important;
+
+  /* The line under the toolbar. Flat, and the same inactive edge Hyprland
+   * paints around an unfocused window. */
+  --chrome-content-separator-color: var(--solitude-border) !important;
+
+  /* ------------------------------------------------------------- panels */
+  /* Menus, the identity popup, the downloads panel. */
+  --arrowpanel-background:       var(--solitude-background) !important;
+  --arrowpanel-color:            var(--solitude-foreground) !important;
+  --arrowpanel-border-color:     var(--solitude-selection) !important;
+  --panel-separator-color:       var(--solitude-border) !important;
+  --panel-item-hover-bgcolor:    var(--solitude-selection) !important;
+  --panel-item-active-bgcolor:   var(--solitude-selection) !important;
+
+  /* -------------------------------------------------------------- tabs */
+  --tab-selected-bgcolor:        var(--solitude-selection) !important;
+  --tab-selected-textcolor:      var(--solitude-foreground) !important;
+  --tab-hover-background-color:  var(--solitude-dark) !important;
+
+  /* --------------------------------------------------------- buttons */
+  --toolbarbutton-icon-fill:            var(--solitude-foreground) !important;
+  --toolbarbutton-hover-background:     var(--solitude-selection) !important;
+  --toolbarbutton-active-background:    var(--solitude-selection) !important;
+  --button-background-color:            var(--solitude-dark) !important;
+  --button-background-color-hover:      var(--solitude-selection) !important;
+  --button-text-color:                  var(--solitude-foreground) !important;
+
+  /* accent is the selected-chrome colour everywhere else in the desktop, so
+   * it is the focus ring here too rather than the default blue. */
+  --focus-outline-color:         var(--solitude-accent) !important;
+  --link-color:                  var(--solitude-bright) !important;
+
+  /* urgent is the only warm tone in the palette and is spent the same way it
+   * is in the bar: on the one thing worth interrupting for. */
+  --error-text-color:            var(--solitude-urgent) !important;
+
+  /* --------------------------------------------------- zen's own surfaces */
+  /* These are the ones that actually matter. Zen re-derives Firefox's
+   * variables from its own and marks them !important —
+   *
+   *     --toolbar-field-background-color: var(--zen-colors-input-bg) !important;
+   *
+   * (zen-styles/zen-theme.css) — so setting the Firefox variable above is not
+   * enough on its own. The source has to be set too, or the URL bar keeps
+   * Zen's own grey while everything around it goes slate. */
+  --zen-colors-primary:          var(--solitude-background) !important;
+  --zen-colors-secondary:        var(--solitude-dark) !important;
+  --zen-colors-tertiary:         var(--solitude-darker) !important;
+  --zen-colors-border:           var(--solitude-border) !important;
+  --zen-colors-hover-bg:         var(--solitude-selection) !important;
+  --zen-colors-primary-foreground: var(--solitude-foreground) !important;
+  --zen-primary-color:           var(--solitude-accent) !important;
+  --zen-main-browser-background: var(--solitude-background) !important;
+  --zen-toolbar-element-bg:      var(--solitude-dark) !important;
+
+  /* The URL bar field. */
+  --zen-colors-input-bg:         var(--solitude-dark) !important;
+
+  /* #navigator-toolbox is painted from this and defaults to transparent, so
+   * without it the strip shows whatever sits behind the window rather than a
+   * colour of its own (zen-styles/zen-browser-ui.css). */
+  --zen-navigator-toolbox-background: var(--solitude-background) !important;
+
+  /* The big "Search or enter address" box on a new tab. Zen mixes its own base
+   * with a transparency layer over it; both have to land on the palette or the
+   * box reads lighter than the page behind it. */
+  --zen-urlbar-background-base:        var(--solitude-dark) !important;
+  --zen-urlbar-background-transparent: var(--solitude-dark) !important;
+}
+
+/* The window behind everything. Without this the gap around Zen's rounded
+ * browser surface shows the default grey rather than the palette. */
+#browser,
+#navigator-toolbox,
+#zen-main-app-wrapper,
+.browserStack {
+  background-color: var(--solitude-background) !important;
+}
+
+/* The page area before a document paints. Firefox flashes this on every
+ * navigation, and the default is white — the one flash of light left once
+ * everything else is dark. */
+#tabbrowser-tabpanels,
+browser[type="content"] {
+  background-color: var(--solitude-background) !important;
+}
+
+/* Selected tab: the same selection fill the bar's rows and the launcher's
+ * active entry use, so "selected" means one colour across the desktop. */
+.tab-background[selected] {
+  background-color: var(--solitude-selection) !important;
+  border-radius: 6px !important;
+}
+
+/* The URL bar's dropdown, which is a panel Firefox styles separately. */
+.urlbarView,
+.urlbarView-row[selected],
+.urlbarView-row:hover {
+  background-color: var(--solitude-background) !important;
+  color: var(--solitude-foreground) !important;
+}
+
+.urlbarView-row[selected] {
+  background-color: var(--solitude-selection) !important;
+}
+
+/* The URL field. Zen defines --zen-toolbar-element-bg as a translucent wash of
+ * the text colour — color-mix(in oklch, var(--toolbox-textcolor) 15%,
+ * transparent) — so the field is a light veil rather than a colour, and over
+ * the dark toolbar it comes out mid-grey. Setting the variable is not enough
+ * on its own, because the wash is what the value is for; the element is set
+ * directly instead, which is also what keeps it from drifting when the text
+ * colour changes.
+ */
+.urlbar-background {
+  background: var(--solitude-dark) !important;
+}
+
+#urlbar:not([breakout-extend]):hover .urlbar-background {
+  background: var(--solitude-selection) !important;
+}
+
+/* Find bar, sitting on the content edge. */
+findbar {
+  background-color: var(--solitude-background) !important;
+  color: var(--solitude-foreground) !important;
+  border-top-color: var(--solitude-border) !important;
+}

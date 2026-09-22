@@ -2556,7 +2556,16 @@ ShellRoot {
     readonly property bool revealed: trayHover.hovered
     property var menuItem: null
 
-    visible: SystemTray.items.values.length > 0
+    // nm-applet is dropped: it publishes the same wifi state the Network module
+    // already draws three icons along, so revealing the tray put two identical
+    // fans in one island. It was also the only mark in the bar resolved through
+    // an icon theme rather than a glyph or a drawn QML mark, which is why a
+    // missing theme could turn it into a smear of dark squares.
+    readonly property var shown: SystemTray.items.values.filter(function (item) {
+      return item.id !== "nm-applet"
+    })
+
+    visible: trayRow.shown.length > 0
     spacing: revealed ? 4 : 0
 
     HoverHandler { id: trayHover }
@@ -2574,7 +2583,7 @@ ShellRoot {
     }
 
     Repeater {
-      model: SystemTray.items
+      model: trayRow.shown
 
       IconImage {
         id: trayIcon

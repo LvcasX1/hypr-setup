@@ -39,6 +39,17 @@ hyprlock
 quickshell
 uwsm
 xdg-desktop-portal-hyprland
+# The Hyprland portal backend implements screencast and file chooser but not
+# Settings, and Settings is how a Wayland app asks whether the desktop is dark.
+# With no backend answering, GTK4, Electron and Zen all fall back to light
+# chrome no matter what gsettings says. This package supplies that answer; it
+# does not replace the Hyprland backend, it fills the interface it leaves out.
+xdg-desktop-portal-gtk
+# Adwaita-dark, which solitude.lua and steps/50-themes.sh have always named.
+# GTK3 ships plain Adwaita inside the library and takes the dark variant from
+# here — without it, gtk-theme points at a theme that is not on disk and every
+# GTK3 window comes up light.
+gnome-themes-extra
 xdg-utils
 polkit-kde-agent
 qt5-wayland

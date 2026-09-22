@@ -22,6 +22,21 @@ else
     [ -f "$BG" ] && run sudo cp "$BG" "$THEME_DEST/background.jpg"
     ok "$THEME_DEST"
 
+    # theme.conf ships with defaultUser empty so no username is ever committed
+    # to the repo, and it is baked in here instead. The greeter draws no user
+    # list, so it logs in whoever SDDM saw last — and on a machine SDDM has
+    # never recorded a login on, this is the only thing between the first
+    # password and an authentication with no account behind it.
+    GREETER_USER="$(id -un)"
+    run sudo sed -i "s|^defaultUser=.*|defaultUser=$GREETER_USER|" "$THEME_DEST/theme.conf"
+    ok "defaultUser=$GREETER_USER"
+
+    # metadata.desktop asks for QtVersion=6, which SDDM turns into the path
+    # /usr/bin/sddm-greeter-qt6. Miss that binary and the greeter loads the
+    # theme with the Qt5 one, fails on QtQuick.Effects, and falls back to its
+    # embedded theme — with nothing on screen to say why.
+    have_cmd sddm-greeter-qt6 || warn "sddm-greeter-qt6 absent — greeter will fall back to the embedded theme"
+
     run sudo tee /etc/sddm.conf.d/10-solitude.conf >/dev/null <<'CONF'
 [Theme]
 Current=solitude

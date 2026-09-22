@@ -106,17 +106,26 @@ they share the helpers in `lib/common.sh` and a single sudo timestamp.
 | `config/X` | `$XDG_CONFIG_HOME/X` |
 | `desktop/hypr/X` | `$XDG_CONFIG_HOME/hypr/X` |
 
-Three modes, because not everything can be a symlink:
+Four modes, because not everything can be a symlink:
 
 | Mode | Behaviour | Used for |
 | --- | --- | --- |
 | **link** | Symlink into the repo. Editing the file in `~` edits the repo — that is the point. | Almost everything |
 | **render** | Copy, substituting `@HOME@`. | Formats with no variable expansion of their own — `hyprlock.conf`, `hyprpaper.conf`, yazi's `theme.toml`, each needing an absolute path a symlink cannot carry |
-| **once** | Write only if the target is absent, then never touch it again. | `hyprland.lua`, the entry point where your machine-local lines live |
+| **once** | Write only if the target is absent, then never touch it again. | Nothing at the moment; kept for files an app rewrites at runtime |
+| **replace** | Rewrite every run, moving whatever was there into the backup tree first. | `hyprland.lua`, the entry point the session will not start without |
 
 A directory entry links as a whole directory, so files added inside it later
 show up here on their own. A file entry links alone — use that for a directory
 the app also fills with its own state.
+
+**The hyprland entry point is replaced, not preserved.** `~/.config/hypr/hyprland.lua`
+is rewritten from the repo on every run, and the file that was there is moved to
+`~/.hypr-solitude-backup/<timestamp>/` — so a machine where Hyprland already
+wrote its own starter config ends up on this one instead of quietly keeping the
+default. A stray `hyprland.conf` beside it is moved aside for the same reason:
+two entry points in one directory is not a thing to debug at a black screen.
+Edits there will not survive a run; put machine-local lines in `monitors.lua`.
 
 **One file stays yours.** `~/.config/hypr/monitors.lua` is rewritten by the
 bar's Display panel whenever you pick a scale, so the installer seeds it once

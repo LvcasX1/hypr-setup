@@ -55,6 +55,23 @@ confirm() {
     [[ "$reply" =~ ^[Yy] ]]
 }
 
+# stash <target>
+# Moves whatever is at <target> into this run's backup tree, mirroring its path
+# under ~/.hypr-solitude-backup/<timestamp>/. Nothing the installer displaces is
+# ever deleted, so a bad run is always undoable by hand. A no-op if the target
+# is absent, which is what lets callers put it in front of a write
+# unconditionally.
+stash() {
+    local dest="$1" pretty="${1/#$HOME/\~}"
+
+    [ -e "$dest" ] || [ -L "$dest" ] || return 0
+
+    local backup="$HOME/.hypr-solitude-backup/$STAMP"
+    run mkdir -p "$backup$(dirname "${dest#"$HOME"}")"
+    run mv "$dest" "$backup${dest#"$HOME"}" || { err "$pretty: could not back up"; return 1; }
+    warn "$pretty backed up"
+}
+
 # link <source-in-repo> <target>
 # Idempotent. Anything real in the way is moved aside, never deleted.
 link() {
@@ -67,12 +84,7 @@ link() {
         have "$pretty"; return 0
     fi
 
-    if [ -e "$dest" ] || [ -L "$dest" ]; then
-        local backup="$HOME/.hypr-solitude-backup/$STAMP"
-        run mkdir -p "$backup$(dirname "${dest#"$HOME"}")"
-        run mv "$dest" "$backup${dest#"$HOME"}" || { err "$pretty: could not back up"; return 1; }
-        warn "$pretty backed up"
-    fi
+    stash "$dest" || return 1
 
     run mkdir -p "$(dirname "$dest")"
     if run ln -s "$src" "$dest"; then ok "$pretty"; else err "$pretty"; return 1; fi

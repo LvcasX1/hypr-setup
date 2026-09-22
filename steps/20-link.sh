@@ -44,6 +44,17 @@ while read -r path mode _; do
                 render "$path" "$dest"
             fi
             ;;
+        replace)
+            # Rewritten on every run, so the repo is always the entry point the
+            # session actually boots — but whatever was there first is moved to
+            # this run's backup tree, never overwritten in place. The equality
+            # check keeps a re-run idempotent: unchanged means no backup churn.
+            if [ -e "$dest" ] && [ ! -L "$dest" ] && sed "s|@HOME@|$HOME|g" "$REPO_ROOT/$path" | cmp -s - "$dest"; then
+                have "${dest/#$HOME/\~}"
+            else
+                stash "$dest" && render "$path" "$dest"
+            fi
+            ;;
         *) warn "$path: unknown mode '$mode'" ;;
     esac
 done < <(grep -vE '^\s*#|^\s*$' "$MANIFEST")
@@ -60,6 +71,12 @@ if [ ! -e "$mon" ]; then
 else
     have "${mon/#$HOME/\~}"
 fi
+
+# Hyprland writes a starter hyprland.conf next to the entry point the first time
+# it runs without one, and 0.56 still reads it. Two entry points in one
+# directory is a coin toss nobody wants to debug at a black screen, so the .conf
+# goes to the backup tree and hyprland.lua above is left as the only one.
+stash "$XDG_CONFIG_HOME/hypr/hyprland.conf"
 
 # backgrounds/ is a directory of images the wallpaper configs point into.
 link backgrounds "$XDG_CONFIG_HOME/hypr/backgrounds"

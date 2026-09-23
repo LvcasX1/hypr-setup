@@ -4114,7 +4114,9 @@ ShellRoot {
 
     TailscaleIcon {
       anchors.centerIn: parent
-      iconSize: shell.iconSize
+      // The dots run edge to edge where a glyph's ink sits inside its em box,
+      // so the mark takes a size under the glyphs' to read at the same height.
+      iconSize: shell.iconSize - 4
       color: shell.foreground
       badgeColor: shell.urgent
       badgeTextColor: shell.background

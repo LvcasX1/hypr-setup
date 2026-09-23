@@ -1536,7 +1536,7 @@ ShellRoot {
             }
 
             Text {
-              text: "↵ apply  esc close"
+              text: "↵ apply  esc/q close"
               font.family: shell.fontFamily
               font.pixelSize: shell.fontSize
               color: shell.muted
@@ -1570,6 +1570,9 @@ ShellRoot {
             highlightFollowsCurrentItem: false
 
             Keys.onEscapePressed: shell.wallOpen = false
+            Keys.onPressed: event => {
+              if (event.text.toLowerCase() === "q") { shell.wallOpen = false; event.accepted = true }
+            }
             Keys.onReturnPressed: wallWin.apply(currentIndex)
             Keys.onEnterPressed: wallWin.apply(currentIndex)
 
@@ -2034,9 +2037,21 @@ ShellRoot {
   // ------------------------------------------------------------ panel chrome
   // The same two-rectangle trick as Island: outer is the gradient stroke, inner
   // insets by the stroke width. Panels share the bar's edge on purpose.
+  //
+  // It is also every panel's way out by keyboard: Escape or q closes. The
+  // popups grab focus, so the keys land here unless something inside has
+  // taken them first — a text field keeps its q, and the Tailscale panel owns
+  // its keyboard outright and repeats the rule itself.
   component PanelFrame: Rectangle {
     anchors.fill: parent
     anchors.topMargin: 6                     // float clear of the bar strip
+    focus: true
+    Keys.onPressed: event => {
+      if (event.key === Qt.Key_Escape || event.text.toLowerCase() === "q") {
+        shell.openPanel = ""
+        event.accepted = true
+      }
+    }
     radius: shell.islandRadius
     gradient: Gradient {
       orientation: Gradient.Horizontal
@@ -4880,6 +4895,7 @@ ShellRoot {
           else if (t === "n") { tailscale.copyPeerName(tsPop.selectedPeer());    event.accepted = true }
           else if (t === "d") { tailscale.copyPeerDnsName(tsPop.selectedPeer()); event.accepted = true }
           else if (t === "s") { tsPop.sendPeerFile(tsPop.selectedPeer());        event.accepted = true }
+          else if (t === "q") { shell.openPanel = "";                            event.accepted = true }
         }
 
         Flickable {

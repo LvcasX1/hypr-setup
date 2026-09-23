@@ -11,6 +11,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Effects
+import Qt.labs.folderlistmodel
 import Quickshell
 import Quickshell.Bluetooth
 import Quickshell.Hyprland
@@ -486,6 +487,13 @@ ShellRoot {
              .filter(Boolean).join(" ")
       })
     }
+    // The shell's own surfaces, found by typing like any app. `act` goes
+    // through archRun, so a row here and a row in the arch menu are one path.
+    out.push({
+      act: "wallpaper", g: "󰸉", entry: {},
+      name: "Wallpaper", sub: "change the desktop background",
+      hay: "Wallpaper background desktop image picture theme"
+    })
     return out
   }
 
@@ -503,6 +511,78 @@ ShellRoot {
       if (at === 0) return 0
     }
     return 20
+  }
+
+  // --------------------------------------------------------------- wallpaper
+  // hyprpaper 0.8 takes a new image over IPC, so the change is live. The path
+  // is also written into hyprpaper.conf and hyprlock.conf — rendered copies
+  // under ~/.config/hypr, not links into the repo — so the next login and the
+  // lock screen agree with what is on the desktop.
+  property bool wallOpen: false
+  property string wallCurrent: ""
+  // One overlay at a time: both want the keyboard, and stacked they read as one.
+  onWallOpenChanged: if (wallOpen) launcherOpen = false
+  onLauncherOpenChanged: if (launcherOpen) wallOpen = false
+  readonly property string wallDir: Quickshell.env("HOME") + "/.config/hypr/backgrounds"
+
+  FolderListModel {
+    id: wallModel
+    folder: "file://" + shell.wallDir
+    nameFilters: ["*.jpg", "*.jpeg", "*.png", "*.webp"]
+    showDirs: false
+    sortField: FolderListModel.Name
+  }
+
+  // By file name, not path: the folder is a symlink into the repo, and which
+  // side of it a path was spelled from is not worth caring about.
+  function wallIsCurrent(name) { return wallCurrent.split("/").pop() === name }
+
+  function setWallpaper(path) {
+    // |, & and \ mean something to the sed below, and no background needs them.
+    if (!path || /[|&\\]/.test(path)) return
+    wallCurrent = path
+    // Only `path =` lines already pointing into backgrounds/ are rewritten, so
+    // anything else hyprlock draws from a path is left alone.
+    wallProc.running = false
+    wallProc.command = ["sh", "-c",
+      'hyprctl hyprpaper wallpaper ",$1"; '
+      + 'for f in "$HOME/.config/hypr/hyprpaper.conf" "$HOME/.config/hypr/hyprlock.conf"; do '
+      + '[ -f "$f" ] && sed -i "\\|/backgrounds/| s|^\\(\\s*path\\s*=\\s*\\).*|\\1$1|" "$f"; '
+      + 'done', "sh", path]
+    wallProc.running = true
+  }
+
+  function wallStep(d) {
+    const n = wallModel.count
+    if (n === 0) return
+    let i = -1
+    for (let k = 0; k < n; k++)
+      if (wallIsCurrent(wallModel.get(k, "fileName"))) i = k
+    setWallpaper(wallModel.get(((i + d) % n + n) % n, "filePath"))
+  }
+
+  Process { id: wallProc }
+
+  Process {
+    running: true
+    command: ["sh", "-c",
+      "sed -n 's/^\\s*path\\s*=\\s*//p' \"$HOME/.config/hypr/hyprpaper.conf\" | head -n1"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: if (shell.wallCurrent === "") shell.wallCurrent = text.trim()
+    }
+  }
+
+  //   quickshell ipc call wallpaper next
+  IpcHandler {
+    target: "wallpaper"
+    function toggle(): void { shell.wallOpen = !shell.wallOpen }
+    function open(): void   { shell.wallOpen = true }
+    function close(): void  { shell.wallOpen = false }
+    function next(): void   { shell.wallStep(1) }
+    function prev(): void   { shell.wallStep(-1) }
+    function set(path: string): void { shell.setWallpaper(path) }
+    function current(): string { return shell.wallCurrent }
   }
 
   // ------------------------------------------------------------- arch menu
@@ -537,6 +617,7 @@ ShellRoot {
     // Nothing new behind these: each row opens the panel that its own bar glyph
     // already opens, so the right-hand modules are reachable without aiming at
     // a 15px target. Rows drop out on the same conditions the modules use.
+    // Wallpaper is the exception: it has no bar glyph, and opens the picker.
     setup: {
       title: "Setup", parent: "root",
       items: [
@@ -547,6 +628,7 @@ ShellRoot {
         { g: "󰃟", label: "Brightness", act: "panel:brightness",
           when: backlight >= 0 },
         { g: "󰁹", label: "Battery",    act: "panel:power"      },
+        { g: "󰸉", label: "Wallpaper",  act: "wallpaper"        },
         { g: "󰌢", label: "Lid",        page: "lid",
           sub: lidAwake ? "stay awake" : "suspend" }
       ]
@@ -621,8 +703,9 @@ ShellRoot {
     if (act.startsWith("panel:")) {
       archDefer.what = act.substring(6); archDefer.restart(); return
     }
-    if (act === "apps") {
-      archDefer.what = "launcher"; archDefer.restart(); return
+    if (act === "apps" || act === "wallpaper") {
+      archDefer.what = act === "apps" ? "launcher" : "wallpaper"
+      archDefer.restart(); return
     }
 
     // The inhibitor is the whole mechanism: hold one and logind ignores the
@@ -658,6 +741,7 @@ ShellRoot {
     interval: 120
     onTriggered: {
       if (archDefer.what === "launcher") shell.launcherOpen = true
+      else if (archDefer.what === "wallpaper") shell.wallOpen = true
       else if (archDefer.what !== "") {
         shell.panelFloating = true        // reached from the menu, so centre it
         shell.openPanel = archDefer.what
@@ -1032,6 +1116,7 @@ ShellRoot {
 
       function run(item) {
         if (!item) return
+        if (item.act) { shell.launcherOpen = false; shell.archRun(item.act); return }
         item.entry.execute()
         shell.launcherOpen = false
       }
@@ -1266,7 +1351,8 @@ ShellRoot {
                     visible: !rowIcon.visible
                     // U+F08C6 mdi-application. Not U+F0B0C, which is
                     // alpha-e-box and draws a literal letter E in a box.
-                    text: "󰣆"
+                    // Built-in rows bring their own glyph.
+                    text: lrow.modelData.g || "󰣆"
                     font.family: shell.fontFamily
                     font.pixelSize: shell.iconSize
                     // ArchRow's glyph column exactly: accent at rest, full
@@ -1319,6 +1405,209 @@ ShellRoot {
                 onClicked: launcherWin.run(lrow.modelData)
                 onEntered: list.currentIndex = lrow.index
                 hoverEnabled: true
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Wallpaper picker. The launcher's frame — dim, bordered island, Escape or a
+  // click outside to leave — around a grid of the backgrounds folder. Arrows or
+  // hover move the selection, Enter or a click applies; the image on screen
+  // wears the bright ring, the selection the dim one.
+  Variants {
+    model: Quickshell.screens
+
+    PanelWindow {
+      id: wallWin
+      required property var modelData
+      screen: modelData
+
+      visible: shell.wallOpen
+      color: "transparent"
+      exclusionMode: ExclusionMode.Ignore
+      aboveWindows: true
+      focusable: true
+      anchors { top: true; bottom: true; left: true; right: true }
+
+      function apply(i) {
+        if (i < 0 || i >= wallModel.count) return
+        shell.setWallpaper(wallModel.get(i, "filePath"))
+        shell.wallOpen = false
+      }
+
+      // Opens on the image already showing, so Enter straight away is a no-op.
+      onVisibleChanged: {
+        if (!visible) return
+        let i = 0
+        for (let k = 0; k < wallModel.count; k++)
+          if (shell.wallIsCurrent(wallModel.get(k, "fileName"))) i = k
+        grid.currentIndex = i
+        grid.forceActiveFocus()
+      }
+
+      Rectangle {
+        anchors.fill: parent
+        color: Qt.rgba(0, 0, 0, 0.35)
+        MouseArea { anchors.fill: parent; onClicked: shell.wallOpen = false }
+      }
+
+      Rectangle {
+        id: wbox
+        anchors.centerIn: parent
+        // Thumbnails are 16:10, the panel's own shape, so each reads as a
+        // miniature of the desktop rather than a crop of it.
+        readonly property int cols: Math.max(1, Math.min(3, wallModel.count))
+        readonly property int rows: Math.max(1, Math.min(3, Math.ceil(wallModel.count / cols)))
+        readonly property int cellW: 212
+        readonly property int cellH: 125 + 12 + 24
+        width: cols * cellW + 2 * 14
+        height: 14 + 30 + 8 + rows * cellH + 8
+        radius: shell.islandRadius
+        gradient: Gradient {
+          orientation: Gradient.Horizontal
+          GradientStop { position: 0.0; color: shell.borderStart }
+          GradientStop { position: 1.0; color: shell.borderEnd }
+        }
+
+        // Swallows clicks on the frame, which would otherwise fall through to
+        // the dim layer and close the picker.
+        MouseArea { anchors.fill: parent }
+
+        Rectangle {
+          anchors.fill: parent
+          anchors.margins: shell.islandBorderWidth
+          radius: parent.radius - shell.islandBorderWidth
+          color: Qt.rgba(shell.background.r, shell.background.g,
+                         shell.background.b, shell.islandAlpha)
+
+          RowLayout {
+            id: wheader
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.margins: 14
+            height: 30
+            spacing: 8
+
+            Text {
+              text: "󰸉"                     // md-wallpaper
+              font.family: shell.fontFamily
+              font.pixelSize: shell.iconSize
+              color: shell.accent
+              verticalAlignment: Text.AlignVCenter
+              renderType: Text.NativeRendering
+            }
+
+            Text {
+              Layout.fillWidth: true
+              text: "Wallpaper"
+              font.family: shell.fontFamily
+              font.pixelSize: shell.fontSize + 2
+              color: shell.foreground
+              verticalAlignment: Text.AlignVCenter
+              renderType: Text.NativeRendering
+            }
+
+            Text {
+              text: "↵ apply  esc close"
+              font.family: shell.fontFamily
+              font.pixelSize: shell.fontSize
+              color: shell.muted
+              verticalAlignment: Text.AlignVCenter
+              renderType: Text.NativeRendering
+            }
+          }
+
+          Text {
+            anchors.centerIn: grid
+            visible: wallModel.count === 0
+            text: "No images in ~/.config/hypr/backgrounds"
+            font.family: shell.fontFamily
+            font.pixelSize: shell.fontSize
+            color: shell.accent
+            renderType: Text.NativeRendering
+          }
+
+          GridView {
+            id: grid
+            anchors.top: wheader.bottom
+            anchors.topMargin: 8
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: wbox.cols * wbox.cellW
+            height: wbox.rows * wbox.cellH
+            cellWidth: wbox.cellW
+            cellHeight: wbox.cellH
+            clip: true
+            model: wallModel
+            focus: true
+            highlightFollowsCurrentItem: false
+
+            Keys.onEscapePressed: shell.wallOpen = false
+            Keys.onReturnPressed: wallWin.apply(currentIndex)
+            Keys.onEnterPressed: wallWin.apply(currentIndex)
+
+            delegate: Item {
+              id: wcell
+              required property int index
+              required property string fileName
+              required property string fileBaseName
+              required property url fileUrl
+
+              readonly property bool current: shell.wallIsCurrent(fileName)
+              readonly property bool selected: GridView.isCurrentItem
+
+              width: grid.cellWidth
+              height: grid.cellHeight
+
+              Rectangle {
+                id: ring
+                x: 6; y: 6
+                width: parent.width - 12
+                height: Math.round(width * 10 / 16)
+                radius: 6
+                color: "transparent"
+                border.width: 2
+                border.color: wcell.current ? shell.foreground
+                            : wcell.selected ? shell.accent : "transparent"
+
+                Image {
+                  anchors.fill: parent
+                  anchors.margins: 4
+                  source: wcell.fileUrl
+                  // Decoded at thumbnail size: five full-resolution JPEGs are
+                  // tens of megabytes of texture for a 200px tile.
+                  sourceSize.width: 400
+                  fillMode: Image.PreserveAspectCrop
+                  asynchronous: true
+                  smooth: true
+                  opacity: wcell.current || wcell.selected ? 1 : 0.7
+                }
+              }
+
+              Text {
+                anchors.top: ring.bottom
+                anchors.topMargin: 4
+                anchors.horizontalCenter: ring.horizontalCenter
+                width: ring.width
+                horizontalAlignment: Text.AlignHCenter
+                // "1-on-pole" reads as "on pole": the number only fixes order.
+                text: wcell.fileBaseName.replace(/^\d+-/, "").replace(/[-_]/g, " ")
+                elide: Text.ElideRight
+                font.family: shell.fontFamily
+                font.pixelSize: shell.fontSize
+                color: wcell.current || wcell.selected ? shell.foreground : shell.accent
+                renderType: Text.NativeRendering
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onEntered: grid.currentIndex = wcell.index
+                onClicked: wallWin.apply(wcell.index)
               }
             }
           }

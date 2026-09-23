@@ -1676,7 +1676,7 @@ ShellRoot {
         MouseArea {
           anchors.fill: parent
           cursorShape: Qt.PointingHandCursor
-          onClicked: Hyprland.dispatch("workspace " + modelData)
+          onClicked: Hyprland.dispatch("hl.dsp.focus({ workspace = " + modelData + " })")
         }
       }
     }

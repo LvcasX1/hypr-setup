@@ -487,13 +487,29 @@ ShellRoot {
              .filter(Boolean).join(" ")
       })
     }
-    // The shell's own surfaces, found by typing like any app. `act` goes
-    // through archRun, so a row here and a row in the arch menu are one path.
-    out.push({
-      act: "wallpaper", g: "󰸉", entry: {},
-      name: "Wallpaper", sub: "change the desktop background",
-      hay: "Wallpaper background desktop image picture theme"
-    })
+    // Every acting row of the arch menu, found by typing like any app. Read off
+    // archPages rather than listed twice, so a new menu row is searchable with
+    // no second edit, and hidden here on the same `when` that hides it there.
+    // `act` goes through archRun, so the two are one path. "apps" is left out:
+    // it opens the very launcher it would be picked from.
+    for (const key in archPages) {
+      const page = archPages[key]
+      const trail = []
+      for (let p = page; p && p.parent; p = archPages[p.parent]) trail.unshift(p.title)
+      // A nested page's rows keep its title, or Lid's "Suspend" is two rows
+      // that look identical to System's.
+      const nested = page.parent && page.parent !== "root"
+      for (const row of page.items) {
+        if (!row.act || row.act === "apps" || row.when === false) continue
+        const name = nested ? page.title + ": " + row.label : row.label
+        out.push({
+          act: row.act, g: row.g, entry: {},
+          name: name,
+          sub: trail.join(" › ") + (row.sub ? " · " + row.sub : ""),
+          hay: [name, trail.join(" "), row.hay || ""].join(" ")
+        })
+      }
+    }
     return out
   }
 
@@ -599,6 +615,7 @@ ShellRoot {
   //   act     dispatch through archRun()
   //   danger  paint urgent on hover
   //   when    false hides the row
+  //   hay     extra words the launcher matches the row on
   // A new row is one line here, plus one case in archRun if it acts.
   //
   // Every glyph was resolved by name out of the font's post table — md-apps,
@@ -621,14 +638,18 @@ ShellRoot {
     setup: {
       title: "Setup", parent: "root",
       items: [
-        { g: "󰖩", label: "Network",    act: "panel:network"    },
+        { g: "󰖩", label: "Network",    act: "panel:network",
+          hay: "wifi wi-fi wireless" },
         { g: "󰂯", label: "Bluetooth",  act: "panel:bluetooth",
           when: btPresent },
-        { g: "󰕾", label: "Audio",      act: "panel:audio"      },
+        { g: "󰕾", label: "Audio",      act: "panel:audio",
+          hay: "sound volume speaker output" },
         { g: "󰃟", label: "Brightness", act: "panel:brightness",
           when: backlight >= 0 },
-        { g: "󰁹", label: "Battery",    act: "panel:power"      },
-        { g: "󰸉", label: "Wallpaper",  act: "wallpaper"        },
+        { g: "󰁹", label: "Battery",    act: "panel:power",
+          hay: "power" },
+        { g: "󰸉", label: "Wallpaper",  act: "wallpaper",
+          hay: "background desktop image picture" },
         { g: "󰌢", label: "Lid",        page: "lid",
           sub: lidAwake ? "stay awake" : "suspend" }
       ]
@@ -664,12 +685,15 @@ ShellRoot {
     system: {
       title: "System", parent: "root",
       items: [
-        { g: "󰌾", label: "Lock",      act: "lock", when: haveHyprlock },
-        { g: "󰒲", label: "Suspend",   act: "suspend" },
+        { g: "󰌾", label: "Lock",      act: "lock", when: haveHyprlock,
+          hay: "screen" },
+        { g: "󰒲", label: "Suspend",   act: "suspend", hay: "sleep" },
         { g: "󰍃", label: "Log out",   act: "logout", sub: "uwsm",
-          danger: true },
-        { g: "󰜉", label: "Restart",   act: "reboot",   danger: true },
-        { g: "󰐥", label: "Shut down", act: "poweroff", danger: true }
+          danger: true, hay: "logout exit session" },
+        { g: "󰜉", label: "Restart",   act: "reboot",   danger: true,
+          hay: "reboot" },
+        { g: "󰐥", label: "Shut down", act: "poweroff", danger: true,
+          hay: "shutdown poweroff power off" }
       ]
     }
   })

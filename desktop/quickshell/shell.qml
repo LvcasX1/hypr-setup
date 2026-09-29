@@ -136,6 +136,9 @@ ShellRoot {
   property int    monWidth:  0             // physical pixels
   property int    monHeight: 0
   property real   monScale:  0
+  // Every enabled output, as {name, width, height, scale}. The mon* fields
+  // above are the focused one out of this list.
+  property var    monitors:  []
 
   // ----------------------------------------------------------------- AirPods
   //
@@ -377,10 +380,43 @@ ShellRoot {
   // records the dismissal so a reopen arriving in the same breath is ignored.
   property double lastPanelClose: 0
 
-  function togglePanel(name) {
+  // Every screen gets its own bar and so its own copy of each popup, and one
+  // launcher window. Only the copy on activeScreen shows. A bar click pins it
+  // to the screen that bar is on; a keybind or IPC call to the focused
+  // monitor, captured at open so it stays put while the pointer wanders.
+  property string activeScreen: ""
+  property string pendingScreen: ""
+
+  function screenOf(item) {
+    const win = item ? item.QsWindow.window : null
+    return win && win.screen ? win.screen.name : ""
+  }
+
+  function focusedScreen() {
+    if (Hyprland.focusedMonitor) return Hyprland.focusedMonitor.name
+    return Quickshell.screens.length ? Quickshell.screens[0].name : ""
+  }
+
+  // A stale name (the monitor was unplugged) falls back to the first screen
+  // rather than leave the popup nowhere.
+  function isActiveScreen(name) {
+    if (Quickshell.screens.some(s => s.name === activeScreen))
+      return name === activeScreen
+    return Quickshell.screens.length > 0 && name === Quickshell.screens[0].name
+  }
+
+  function onActiveScreen(item) { return isActiveScreen(screenOf(item)) }
+
+  onOpenPanelChanged: if (openPanel !== "") {
+    activeScreen = pendingScreen || focusedScreen()
+    pendingScreen = ""
+  }
+
+  function togglePanel(name, item) {
     if (openPanel === name) { openPanel = ""; return }
     if (new Date().getTime() - lastPanelClose < 250) return
     panelFloating = false                 // bar click: hang it under its icon
+    pendingScreen = screenOf(item)
     openPanel = name
   }
 
@@ -424,7 +460,10 @@ ShellRoot {
   // gravity Bottom|Right the popup's own top-left lands on it.
   function centerRect(item, w, h) {
     const p = item.mapToItem(null, 0, 0)
-    return Qt.rect((screenW - w) / 2 - p.x, (screenH - h) / 2 - p.y, 1, 1)
+    const win = item.QsWindow.window
+    const sw = win && win.screen ? win.screen.width  : screenW
+    const sh = win && win.screen ? win.screen.height : screenH
+    return Qt.rect((sw - w) / 2 - p.x, (sh - h) / 2 - p.y, 1, 1)
   }
 
   // Lets a keybind open a specific panel, e.g.
@@ -537,8 +576,8 @@ ShellRoot {
   property bool wallOpen: false
   property string wallCurrent: ""
   // One overlay at a time: both want the keyboard, and stacked they read as one.
-  onWallOpenChanged: if (wallOpen) launcherOpen = false
-  onLauncherOpenChanged: if (launcherOpen) wallOpen = false
+  onWallOpenChanged: if (wallOpen) { launcherOpen = false; activeScreen = focusedScreen() }
+  onLauncherOpenChanged: if (launcherOpen) { wallOpen = false; activeScreen = focusedScreen() }
   readonly property string wallDir: Quickshell.env("HOME") + "/.config/hypr/backgrounds"
 
   FolderListModel {
@@ -897,10 +936,17 @@ ShellRoot {
       if [ -n "$cur" ] && [ -n "$max" ] && [ "$max" -gt 0 ]; then kb=$(( cur * 100 / max )); break; fi
     done
     echo "kbd|$kb"
+    # One line per output, printed at availableModes, which hyprctl lists
+    # after the current mode, scale and focused lines.
     hyprctl monitors 2>/dev/null | awk '
       /^Monitor / { name=$2 }
-      /^[ \t]*[0-9]+x[0-9]+@/ { split($1, a, "@"); split(a[1], b, "x"); w=b[1]; h=b[2] }
-      /^[ \t]*scale:/ { if (name != "") { print "monitor|" name "|" w "|" h "|" $2; exit } }'
+      /^[ \t]*[0-9]+x[0-9]+@/ { split($1, a, "@"); split(a[1], b, "x"); w=b[1]; h=b[2]; r=a[2] }
+      /^[ \t]*scale:/ { s=$2 }
+      /^[ \t]*focused:/ { f=$2 }
+      /^[ \t]*availableModes:/ {
+        $1 = ""; sub(/^ /, "")
+        if (name != "") print "monitor|" name "|" w "|" h "|" s "|" f "|" r "|" $0
+        name="" }'
   `
 
 
@@ -979,6 +1025,7 @@ ShellRoot {
     command: ["sh", "-c", shell.probeScript]
     stdout: StdioCollector {
       onStreamFinished: {
+        const mons = []
         for (const line of text.split("\n")) {
           const f = line.trim().split("|")
           switch (f[0]) {
@@ -999,12 +1046,20 @@ ShellRoot {
             case "kbd":
               shell.kbdBacklight = parseInt(f[1]); break
             case "monitor":
-              shell.monName   = f[1]
-              shell.monWidth  = parseInt(f[2])
-              shell.monHeight = parseInt(f[3])
-              shell.monScale  = parseFloat(f[4])
+              mons.push({ name: f[1], width: parseInt(f[2]), height: parseInt(f[3]),
+                          scale: parseFloat(f[4]), focused: f[5] === "yes",
+                          refresh: parseFloat(f[6]) || 0,
+                          modes: (f[7] || "").split(" ").filter(m => m) })
               break
           }
+        }
+        if (mons.length) {
+          const cur = mons.find(m => m.focused) || mons[0]
+          shell.monName   = cur.name
+          shell.monWidth  = cur.width
+          shell.monHeight = cur.height
+          shell.monScale  = cur.scale
+          shell.monitors  = mons
         }
       }
     }
@@ -1119,7 +1174,7 @@ ShellRoot {
       required property var modelData
       screen: modelData
 
-      visible: shell.launcherOpen
+      visible: shell.launcherOpen && shell.isActiveScreen(modelData.name)
       color: "transparent"
       exclusionMode: ExclusionMode.Ignore
       aboveWindows: true
@@ -1449,7 +1504,7 @@ ShellRoot {
       required property var modelData
       screen: modelData
 
-      visible: shell.wallOpen
+      visible: shell.wallOpen && shell.isActiveScreen(modelData.name)
       color: "transparent"
       exclusionMode: ExclusionMode.Ignore
       aboveWindows: true
@@ -1863,12 +1918,12 @@ ShellRoot {
     MouseArea {
       anchors.fill: parent
       cursorShape: Qt.PointingHandCursor
-      onClicked: shell.togglePanel("arch")
+      onClicked: shell.togglePanel("arch", archMod)
     }
 
     PopupWindow {
       id: archPop
-      visible: shell.openPanel === "arch"
+      visible: shell.openPanel === "arch" && shell.onActiveScreen(archMod)
       grabFocus: true                       // dismiss on any outside click
       onClosed: {
         shell.notePanelClosed()
@@ -2926,6 +2981,7 @@ ShellRoot {
           onClicked: mouse => {
             if (mouse.button === Qt.RightButton && trayIcon.modelData.hasMenu) {
               trayRow.menuItem = trayIcon.modelData
+              shell.pendingScreen = shell.screenOf(trayRow)
               shell.openPanel = "tray"
             } else {
               trayIcon.modelData.activate()
@@ -2940,6 +2996,7 @@ ShellRoot {
     PopupWindow {
       id: trayMenu
       visible: shell.openPanel === "tray" && trayRow.menuItem !== null
+               && shell.onActiveScreen(trayRow)
       grabFocus: true                       // dismiss on any outside click
       onClosed: shell.notePanelClosed()
       color: "transparent"
@@ -3075,13 +3132,13 @@ ShellRoot {
         // Right click walks the listening modes without opening anything,
         // which is the one control worth reaching without looking.
         if (mouse.button === Qt.RightButton) shell.podsCycleNoiseMode()
-        else shell.togglePanel("airpods")
+        else shell.togglePanel("airpods", podsMod)
       }
     }
 
     PopupWindow {
       id: podsPop
-      visible: shell.openPanel === "airpods"
+      visible: shell.openPanel === "airpods" && shell.onActiveScreen(podsMod)
       grabFocus: true                       // dismiss on any outside click
       onClosed: shell.notePanelClosed()
       color: "transparent"
@@ -4459,13 +4516,13 @@ ShellRoot {
       onClicked: mouse => {
         if (mouse.button === Qt.RightButton) tailscale.toggleTailscale()
         else if (mouse.button === Qt.MiddleButton) tailscale.refresh(true)
-        else shell.togglePanel("tailscale")
+        else shell.togglePanel("tailscale", tsMod)
       }
     }
 
     PopupWindow {
       id: tsPop
-      visible: shell.openPanel === "tailscale"
+      visible: shell.openPanel === "tailscale" && shell.onActiveScreen(tsMod)
       grabFocus: true
       onClosed: shell.notePanelClosed()
       color: "transparent"
@@ -5166,14 +5223,14 @@ ShellRoot {
         if (mouse.button === Qt.RightButton) {
           if (btMod.adapter) btMod.adapter.enabled = !btMod.adapter.enabled
         } else {
-          shell.togglePanel("bluetooth")
+          shell.togglePanel("bluetooth", btMod)
         }
       }
     }
 
     PopupWindow {
       id: btPop
-      visible: shell.openPanel === "bluetooth"
+      visible: shell.openPanel === "bluetooth" && shell.onActiveScreen(btMod)
       grabFocus: true                       // dismiss on any outside click
       onClosed: shell.notePanelClosed()
       color: "transparent"
@@ -5344,12 +5401,12 @@ ShellRoot {
     MouseArea {
       anchors.fill: parent
       cursorShape: Qt.PointingHandCursor
-      onClicked: shell.togglePanel("network")
+      onClicked: shell.togglePanel("network", netMod)
     }
 
     PopupWindow {
       id: netPop
-      visible: shell.openPanel === "network"
+      visible: shell.openPanel === "network" && shell.onActiveScreen(netMod)
       color: "transparent"
       implicitWidth: 380
       implicitHeight: netCol.implicitHeight + 34
@@ -5737,7 +5794,7 @@ ShellRoot {
         if (mouse.button === Qt.RightButton) {
           if (audioMod.pa) audioMod.pa.muted = !audioMod.pa.muted
         } else {
-          shell.togglePanel("audio")
+          shell.togglePanel("audio", audioMod)
         }
       }
       onWheel: wheel => {
@@ -5749,7 +5806,7 @@ ShellRoot {
 
     PopupWindow {
       id: audioPop
-      visible: shell.openPanel === "audio"
+      visible: shell.openPanel === "audio" && shell.onActiveScreen(audioMod)
       grabFocus: true                       // dismiss on any outside click
       onClosed: shell.notePanelClosed()
       color: "transparent"
@@ -6038,12 +6095,12 @@ ShellRoot {
     MouseArea {
       anchors.fill: parent
       cursorShape: Qt.PointingHandCursor
-      onClicked: shell.togglePanel("brightness")
+      onClicked: shell.togglePanel("brightness", brightMod)
     }
 
     PopupWindow {
       id: displayPop
-      visible: shell.openPanel === "brightness"
+      visible: shell.openPanel === "brightness" && shell.onActiveScreen(brightMod)
       grabFocus: true                       // dismiss on any outside click
       onClosed: shell.notePanelClosed()
       color: "transparent"
@@ -6059,13 +6116,59 @@ ShellRoot {
       anchor.gravity: shell.floatPanels ? (Edges.Bottom | Edges.Right)
                                           : Edges.Bottom
 
+      // The output the panel is showing: the screen it opened on, until a
+      // monitor chip picks another. Not Hyprland's focused monitor, which
+      // stays put while the pointer is only over another screen's bar. Every
+      // open starts from its own screen again.
+      property string pick: ""
+      onVisibleChanged: if (!visible) pick = ""
+      readonly property var mon: shell.monitors.find(m => m.name === pick)
+        || shell.monitors.find(m => m.name === shell.screenOf(brightMod))
+        || shell.monitors.find(m => m.name === shell.monName)
+        || { name: shell.monName, width: shell.monWidth, height: shell.monHeight,
+             scale: shell.monScale, refresh: 0, modes: [] }
+
+      // Rates the output offers at its current resolution, highest first.
+      // availableModes repeats a rate once per timing variant, hence the set.
+      readonly property var rateOptions: {
+        const m = displayPop.mon, seen = {}, out = []
+        for (const mode of m.modes || []) {
+          const r = /^(\d+)x(\d+)@([\d.]+)Hz$/.exec(mode)
+          if (!r || parseInt(r[1]) !== m.width || parseInt(r[2]) !== m.height) continue
+          const hz = parseFloat(r[3]), key = hz.toFixed(2)
+          if (!seen[key]) { seen[key] = true; out.push(hz) }
+        }
+        return out.sort((a, b) => b - a)
+      }
+
+      // Set one output's mode and scale. monitors.lua is written before the
+      // eval, not after: the eval triggers a config reload that reads the file,
+      // and a reload that wins the race against a late write puts the previous
+      // value back. hyprctl keyword is refused under a Lua config, hence eval.
+      // The mode is always written out in full, so changing the scale keeps a
+      // chosen refresh rate and the other way round.
+      function applyMonitor(name, width, height, hz, scale) {
+        const mode = width + "x" + height + "@" + hz.toFixed(3)
+        const exact = scale.toFixed(6)
+        setScale.command = ["sh", "-c",
+          "l=\"hl.monitor({ output = \\\"$1\\\", mode = \\\"$2\\\", position = \\\"auto\\\", scale = $3 })\"; "
+          + "f=~/.config/hypr/monitors.lua && touch \"$f\""
+          + " && { grep -vF \"output = \\\"$1\\\"\" \"$f\"; echo \"$l\"; } > \"$f.tmp\""
+          + " && mv \"$f.tmp\" \"$f\" && hyprctl eval \"$l\"",
+          "sh", name, mode, exact]
+        setScale.running = true
+        if (name === shell.monName) shell.monScale = scale
+        shell.monitors = shell.monitors.map(m => m.name === name
+          ? Object.assign({}, m, { scale: scale, refresh: hz }) : m)
+      }
+
       // Hyprland refuses a scale whose logical size is not a whole number of
       // pixels ("Invalid scale passed to monitor"), so the ladder is filtered
       // against this panel's real resolution rather than offered blindly.
       // 2560x1600 keeps 1, 1.25, 1.33, 1.6, 1.67, 2 and 2.5; it drops 1.5 and
       // 1.75, which would land on 1706.67 and 1462.86.
       readonly property var scaleOptions: {
-        const w = shell.monWidth, h = shell.monHeight
+        const w = displayPop.mon.width, h = displayPop.mon.height
         if (!w || !h) return []
         const out = []
         for (const c of [1, 1.25, 4 / 3, 1.5, 1.6, 5 / 3, 1.75, 1.8, 2, 2.5]) {
@@ -6105,9 +6208,10 @@ ShellRoot {
             anchors.rightMargin: 10
             glyph: "󰍹"
             title: "Display"
-            status: shell.monWidth
-              ? Math.round(shell.monWidth / shell.monScale) + "x"
-                + Math.round(shell.monHeight / shell.monScale) + " · " + shell.monScale + "x"
+            status: displayPop.mon.width
+              ? Math.round(displayPop.mon.width / displayPop.mon.scale) + "x"
+                + Math.round(displayPop.mon.height / displayPop.mon.scale)
+                + " · " + displayPop.mon.scale + "x"
               : "unknown"
           }
 
@@ -6193,16 +6297,39 @@ ShellRoot {
 
         PanelSeparator {}
 
+        PanelSectionHeader {
+          visible: shell.monitors.length > 1
+          text: "Monitors"
+        }
+
+        Flow {
+          Layout.fillWidth: true
+          visible: shell.monitors.length > 1
+          spacing: 5
+
+          Repeater {
+            model: shell.monitors
+
+            PanelChip {
+              required property var modelData
+              text: modelData.name
+              active: displayPop.mon.name === modelData.name
+              onClicked: displayPop.pick = modelData.name
+            }
+          }
+        }
+
         GridLayout {
           Layout.fillWidth: true
           columns: 2
           columnSpacing: 20
           rowSpacing: 3
 
-          PanelStat { key: "Monitor";    value: shell.monName || "—" }
+          PanelStat { key: "Monitor";    value: displayPop.mon.name || "—" }
           PanelStat {
             key: "Resolution"
-            value: shell.monWidth ? shell.monWidth + "x" + shell.monHeight : "—"
+            value: displayPop.mon.width
+              ? displayPop.mon.width + "x" + displayPop.mon.height : "—"
           }
         }
 
@@ -6218,21 +6345,15 @@ ShellRoot {
             PanelChip {
               required property real modelData
               text: (Math.round(modelData * 100) / 100) + "x"
-              active: Math.abs(shell.monScale - modelData) < 0.01
+              active: Math.abs(displayPop.mon.scale - modelData) < 0.01
               onClicked: {
                 // The label is rounded for reading; the command is not.
                 // Hyprland snaps scale to 1/120, and 1.33 would resolve to a
                 // fractional 1924.8px logical width and be rejected, while
                 // 1.333333 resolves to exactly 1920.
-                const exact = modelData.toFixed(6)
-                const mon = shell.monName
-                if (!mon) return
-                setScale.command = ["sh", "-c",
-                  "hyprctl keyword monitor " + mon + ",preferred,auto," + exact
-                  + " && echo 'hl.monitor({ output = \"" + mon + "\", mode = \"preferred\", position = \"auto\", scale = " + exact
-                  + " })' > ~/.config/hypr/monitors.lua"]
-                setScale.running = true
-                shell.monScale = modelData
+                const m = displayPop.mon
+                if (!m.name) return
+                displayPop.applyMonitor(m.name, m.width, m.height, m.refresh, modelData)
               }
             }
           }
@@ -6240,6 +6361,34 @@ ShellRoot {
 
         PanelEmpty {
           text: "Scales landing on a fractional pixel size are not offered."
+        }
+
+        PanelSectionHeader {
+          visible: displayPop.rateOptions.length > 1
+          text: "Refresh rate"
+        }
+
+        Flow {
+          Layout.fillWidth: true
+          visible: displayPop.rateOptions.length > 1
+          spacing: 5
+
+          Repeater {
+            model: displayPop.rateOptions
+
+            PanelChip {
+              required property real modelData
+              // 59.94 and 60 are different rates; rounding would label both 60.
+              text: (Math.abs(modelData - Math.round(modelData)) < 0.01
+                       ? Math.round(modelData) : modelData.toFixed(2)) + " Hz"
+              active: Math.abs(displayPop.mon.refresh - modelData) < 0.01
+              onClicked: {
+                const m = displayPop.mon
+                if (!m.name) return
+                displayPop.applyMonitor(m.name, m.width, m.height, modelData, m.scale)
+              }
+            }
+          }
         }
       }
     }
@@ -6294,13 +6443,13 @@ ShellRoot {
       cursorShape: Qt.PointingHandCursor
       onClicked: mouse => {
         if (mouse.button === Qt.RightButton) powerMod.showPercent = !powerMod.showPercent
-        else shell.togglePanel("power")
+        else shell.togglePanel("power", powerMod)
       }
     }
 
     PopupWindow {
       id: powerPop
-      visible: shell.openPanel === "power"
+      visible: shell.openPanel === "power" && shell.onActiveScreen(powerMod)
       grabFocus: true                       // dismiss on any outside click
       onClosed: shell.notePanelClosed()
       color: "transparent"

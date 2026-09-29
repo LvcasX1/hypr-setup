@@ -47,6 +47,28 @@ else
 fi
 echo
 
+# ------------------------------------------------------- nouveau: atomic
+# Gated on the driver rather than the model, like the override above: any
+# machine where nouveau drives a display needs it, and it is inert elsewhere.
+# The kms hook puts nouveau in the initramfs and modconf copies modprobe.d in
+# with it, so the image has to be rebuilt for the option to reach boot.
+NOUVEAU_SRC="$REPO_ROOT/etc/modprobe.d/nouveau-atomic.conf"
+NOUVEAU_DEST="/etc/modprobe.d/nouveau-atomic.conf"
+if [ ! -d /sys/module/nouveau ]; then
+    have "nouveau not loaded — atomic option not needed"
+elif cmp -s "$NOUVEAU_SRC" "$NOUVEAU_DEST" 2>/dev/null; then
+    have "$NOUVEAU_DEST"
+else
+    need_sudo "enable nouveau atomic modesetting"
+    if run sudo install -Dm644 "$NOUVEAU_SRC" "$NOUVEAU_DEST" &&
+       run sudo mkinitcpio -P; then
+        ok "$NOUVEAU_DEST (external monitors on the NVIDIA card, after a reboot)"
+    else
+        err "$NOUVEAU_DEST"
+    fi
+fi
+echo
+
 case "$MODEL" in
     MacBookPro14,*)
         if [ ! -x "$SCRIPT" ]; then

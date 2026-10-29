@@ -6467,6 +6467,41 @@ ShellRoot {
 
       readonly property var dev: powerMod.dev
 
+      // Health and cycles come from sysfs, not UPower: displayDevice is a
+      // composite that never reports health, and Quickshell's UPowerDevice
+      // has no cycle count at all. The first system battery (scope=Device is a
+      // mouse or headset) — BAT0/BAT1 on a ThinkPad, macsmc-battery on Asahi.
+      // Re-read on open; sysfs attributes emit no change events to watch.
+      property int  cycles: -1
+      property real health: -1
+
+      onVisibleChanged: if (visible && !battProbe.running) battProbe.running = true
+
+      Process {
+        id: battProbe
+        command: ["sh", "-c", `
+          for d in /sys/class/power_supply/*; do
+            [ "$(cat $d/type 2>/dev/null)" = Battery ] || continue
+            [ "$(cat $d/scope 2>/dev/null)" = Device ] && continue
+            cat $d/uevent; break
+          done
+        `]
+        stdout: StdioCollector {
+          onStreamFinished: {
+            const kv = {}
+            for (const line of text.split("\n")) {
+              const i = line.indexOf("=")
+              if (i > 0) kv[line.slice(0, i).replace("POWER_SUPPLY_", "")] = parseFloat(line.slice(i + 1))
+            }
+            // Energy (µWh) on most ACPI batteries, charge (µAh) on some.
+            const full   = kv.ENERGY_FULL        || kv.CHARGE_FULL
+            const design = kv.ENERGY_FULL_DESIGN || kv.CHARGE_FULL_DESIGN
+            powerPop.health = full > 0 && design > 0 ? Math.min(100, full / design * 100) : -1
+            powerPop.cycles = kv.CYCLE_COUNT > 0 ? kv.CYCLE_COUNT : -1
+          }
+        }
+      }
+
       PanelFrame {}
 
       ColumnLayout {
@@ -6565,12 +6600,11 @@ ShellRoot {
           }
           PanelStat {
             key: "Health"
-            value: powerPop.dev && powerPop.dev.healthSupported
-              ? Math.round(powerPop.dev.healthPercentage) + "%" : "—"
+            value: powerPop.health >= 0 ? Math.round(powerPop.health) + "%" : "—"
           }
           PanelStat {
             key: "Charge cycles"
-            value: "—"          // UPower exposes this only on some firmware
+            value: powerPop.cycles >= 0 ? powerPop.cycles : "—"
           }
         }
 

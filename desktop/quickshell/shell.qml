@@ -603,7 +603,10 @@ ShellRoot {
       'hyprctl hyprpaper wallpaper ",$1"; '
       + 'for f in "$HOME/.config/hypr/hyprpaper.conf" "$HOME/.config/hypr/hyprlock.conf"; do '
       + '[ -f "$f" ] && sed -i "\\|/backgrounds/| s|^\\(\\s*path\\s*=\\s*\\).*|\\1$1|" "$f"; '
-      + 'done', "sh", path]
+      + 'done; '
+      // The login screen's copy, writable once sddm/install.sh has run.
+      + 'g=/usr/share/sddm/themes/solitude/background.jpg; '
+      + 'if [ -w "$g" ]; then cat "$1" > "$g"; fi', "sh", path]
     wallProc.running = true
   }
 

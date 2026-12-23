@@ -25,23 +25,20 @@ Item {
         anchors.fill: parent
 
         backgroundSource: config.background ? Qt.resolvedUrl(config.background) : ""
-        uiScale:        root.num(config.uiScale, 1.6)
-        backgroundBlur: root.num(config.backgroundBlur, 0.30)
-        frostBlur:      root.num(config.frostBlur, 1.0)
-        scrimOpacity:   root.num(config.scrimOpacity, 0.18)
-        promptWidth:    root.num(config.promptWidth, 320)
-        promptCenterY:  root.num(config.promptCenterY, 0.38)
-        placeholder:    textConstants.password
+        uiScale:      root.num(config.uiScale, 1.6)
+        scrimOpacity: root.num(config.scrimOpacity, 0.35)
+        placeholder:  textConstants.password
 
         // No user list and no session picker are drawn, so both come from the
         // greeter's memory of the last successful login. defaultUser is the
         // fallback for a machine SDDM has never recorded a login on, where
         // lastUser is empty and the login would fail with nothing to correct.
+        userName: userModel.lastUser
+                ? userModel.lastUser
+                : (config.defaultUser ? config.defaultUser : "")
+
         onSubmitted: function(password) {
-            var user = userModel.lastUser
-                     ? userModel.lastUser
-                     : (config.defaultUser ? config.defaultUser : "")
-            sddm.login(user, password, sessionModel.lastIndex)
+            sddm.login(surface.userName, password, sessionModel.lastIndex)
         }
     }
 

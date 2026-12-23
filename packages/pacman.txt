@@ -73,6 +73,9 @@ qt6-declarative
 # weston is the compositor it runs under. Without it SDDM falls back to X11.
 sddm
 weston
+# On X11, SDDM sets the pointer with xsetroot; without it the greeter shows the
+# server's bare "X".
+xorg-xsetroot
 
 # --------------------------------------------------------------------- audio
 pipewire

@@ -342,10 +342,11 @@ EOF
 
 ## Login screen
 
-[`sddm/solitude/`](sddm/solitude/) is an SDDM theme showing the background and a
-password prompt, and nothing else: no user list, no session picker, no clock, no
-power buttons. The account and the session both come from SDDM's memory of the
-last successful login, so there is nothing to pick.
+[`sddm/solitude/`](../sddm/solitude/) is an SDDM theme that looks like the desktop
+with its launcher open: the wallpaper under the launcher's dim, and the launcher's
+box in the middle of the screen asking for a password. No bar, no user list, no
+session picker, no power buttons. The account and the session both come
+from SDDM's memory of the last successful login, so there is nothing to pick.
 
 ```sh
 sudo sddm/install.sh                    # or: sudo sddm/install.sh path/to/other.jpg
@@ -354,39 +355,33 @@ sddm-greeter-qt6 --test-mode --theme /usr/share/sddm/themes/solitude
 
 That copies the theme to `/usr/share/sddm/themes/solitude` and writes
 `/etc/sddm.conf.d/10-solitude.conf`. A copy rather than a symlink, because
-`dotfiles.conf` only links into `$HOME` and `$XDG_CONFIG_HOME` and a greeter
+`manifest.conf` only links into `$HOME` and `$XDG_CONFIG_HOME` and a greeter
 theme has to live under `/usr/share` where the `sddm` user can read it.
 
-The background is **`2-wreakage.jpg`**, not the desktop's `1-on-pole.jpg`: the
-top 40% of that frame is empty sky, and that is where the prompt sits — above
-the skyline, clear of the figure in the lower left.
+The background is a copy of the current wallpaper. Root owns the theme, but
+`background.jpg` belongs to the user, so the bar's wallpaper picker rewrites it
+along with the desktop's and the lock screen's.
 
-| Token | Value | Why |
+Every size comes from `desktop/quickshell/shell.qml` and has to be changed in
+both places: a 560-wide box, 14 of padding round a
+30-high row, island radius 10, stroke 1.5, fill `#101315` at `0.96`. A failed
+login opens a row under a rule, in `urgent`, as the launcher does for a query
+that matches nothing.
+
+| `theme.conf` key | Default | Why |
 | --- | --- | --- |
-| card width | `320` at 1x | Wide enough to read as a field, narrow enough not to read as a dialog. |
-| card height | `44` at 1x | |
-| card radius | `10` | The bar's island radius, not the window's 6 — same reasoning, a small slab needs more curve. |
-| card stroke | `1.5` | The *same* 45°-gradient pair Hyprland paints around the focused window, by the same two-rectangle trick `desktop/quickshell/shell.qml` uses, since Qt still has no gradient border. Horizontal here for the same reason it is horizontal there. |
-| card fill | `#101315` at `0.72` | Lower than the bar's `0.96`, so the frost behind it has something to show through. |
-| card centre | `0.38` of height | In the sky. Raise it toward `0.52` to drop the card onto the rubble, where the frost reads far more strongly. |
-| `uiScale` | `1.6` | SDDM does no output scaling, so every size is authored at 1x and multiplied to land at the same apparent size as the `monitor , preferred, auto, 1.6` session behind it. |
+| `uiScale` | `1.6` | SDDM does no output scaling, so every size is authored at 1x and multiplied. `install.sh` fills in the running session's monitor scale; rerun it after changing that. |
+| `scrimOpacity` | `0.35` | The launcher's dim. |
 
-Two separate blurs, both in [`theme.conf`](sddm/solitude/theme.conf), `0` to
-disable either:
+**The pointer.** On an X11 greeter, a window that names no cursor inherits the
+root window's, which is a bare "X". `LoginSurface.qml` names one, `install.sh`
+sets the theme and size, and `xorg-xsetroot` lets SDDM cover the moment before
+the greeter appears.
 
-- **`backgroundBlur` `0.30`** — the whole wallpaper, softened just enough that
-  the card is the only sharp thing on screen. This is the blur you actually
-  see. Past about `0.4` it starts eating the etched linework.
-- **`frostBlur` `1.0`** — frosted glass clipped to the card. Invisible at the
-  default card position, because the sky behind it is flat; it only earns its
-  keep if you move the card down onto the rubble or swap the image.
-
-Both blurs share one oversized wallpaper layer, bled `28` past every screen
-edge. Blurring an item fades its edges toward transparent, and without that
-bleed the fade lands on screen as a dark frame. For the same family of reason
-the frost sets `autoPaddingEnabled: false`: auto-padding grows a `MultiEffect`'s
-geometry to fit its blur, which would put the mask and its source on different
-origins and float the frost panel off the card.
+**No login screen at all** on Wayland means `weston` failed; look for `Could not
+enable any output` in `journalctl -b -t sddm-helper-start-wayland`. 16.0.93 does this on
+the hybrid Intel/NVIDIA machine. `DisplayServer=x11` under `[General]` in a
+file sorting after `10-wayland.conf`, such as `zz-x11.conf`, gets it back.
 
 `LoginSurface.qml` holds every pixel and imports nothing from SDDM;
 `Main.qml` is only the wiring to `sddm`, `userModel` and `config`. That split is

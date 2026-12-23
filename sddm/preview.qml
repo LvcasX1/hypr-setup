@@ -2,24 +2,32 @@
 //
 //     qmlscene6 sddm/preview.qml
 //
-// 1280x800 at uiScale 0.8 is exactly this machine's 2560x1600 at 1.6, halved,
-// so what you see here is the real thing at half size. Only the layout is
-// live — authentication, and therefore the error state, needs a real greeter
-// (`sddm-greeter-qt6 --test-mode`).
+// uiScale is 1 because the compositor is already scaling this window. Any
+// password "fails" after a moment, so the error row can be seen too.
 import QtQuick
 import QtQuick.Window
 import "solitude"
 
 Window {
     visible: true
-    width: 1280
-    height: 800
+    width: 1536
+    height: 864
     color: "#101315"
     title: "Solitude — login preview"
 
     LoginSurface {
+        id: surface
         anchors.fill: parent
-        uiScale: 0.8
-        backgroundSource: "../backgrounds/2-wreakage.jpg"
+        uiScale: 1
+        userName: "user"
+        // Resolved here: Qt 6 would otherwise resolve it against solitude/.
+        backgroundSource: Qt.resolvedUrl("../backgrounds/1-on-pole.jpg")
+        onSubmitted: failure.start()
+    }
+
+    Timer {
+        id: failure
+        interval: 600
+        onTriggered: { surface.reset(); surface.showError("Login failed") }
     }
 }

@@ -751,8 +751,12 @@ ShellRoot {
   // setsid -f, not a bare child: logout and reboot both tear down this very
   // process, and a child still in the shell's process group can be killed
   // before systemd has taken the request.
+  //
+  // Output goes nowhere because setsid returns at once and Quickshell closes the
+  // pipe with it: `uwsm stop` announces itself before stopping anything, so it
+  // died of EPIPE on that line and logging out did nothing.
   function archExec(cmd) {
-    archProc.command = ["setsid", "-f", "sh", "-c", cmd]
+    archProc.command = ["setsid", "-f", "sh", "-c", "exec >/dev/null 2>&1; " + cmd]
     archProc.running = true
   }
 

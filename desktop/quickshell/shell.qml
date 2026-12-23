@@ -1193,6 +1193,16 @@ ShellRoot {
         return scored.slice(0, 40).map(x => x.item)
       }
 
+      // Rows appear, scroll and refilter underneath a pointer that never moved,
+      // and Qt reports each of those as a hover. Only real motion may take the
+      // selection, so the first position seen after opening is just a baseline.
+      property var lastPointer: null
+      function hoverRow(index, pos) {
+        const last = lastPointer
+        lastPointer = pos
+        if (last && (last.x !== pos.x || last.y !== pos.y)) list.currentIndex = index
+      }
+
       function run(item) {
         if (!item) return
         if (item.act) { shell.launcherOpen = false; shell.archRun(item.act); return }
@@ -1204,6 +1214,7 @@ ShellRoot {
       onVisibleChanged: {
         if (visible) {
           query = ""
+          lastPointer = null
           list.currentIndex = 0
           input.forceActiveFocus()
         }
@@ -1482,7 +1493,10 @@ ShellRoot {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
                 onClicked: launcherWin.run(lrow.modelData)
-                onEntered: list.currentIndex = lrow.index
+                // Window coordinates: a row's own shift under it as the list scrolls.
+                onEntered: launcherWin.hoverRow(lrow.index, mapToItem(null, mouseX, mouseY))
+                onPositionChanged: mouse =>
+                  launcherWin.hoverRow(lrow.index, mapToItem(null, mouse.x, mouse.y))
                 hoverEnabled: true
               }
             }

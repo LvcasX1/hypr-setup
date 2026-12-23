@@ -1,3 +1,5 @@
 [user]
 	name = Lucas Campos
 	email = ilucas.gp7@gmail.com
+[credential "https://git.heroku.com"]
+	helper = !heroku git:credentials
